@@ -1,0 +1,30 @@
+{
+  "name": "three-kingdoms-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "천하삼분 — 후한 말 53성과 실존 인물 700여 명으로 겨루는 브라우저 삼국지 전략 시뮬레이션",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.186.1",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/three": "^0.186.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vitest": "^1.6.1"
+  }
+}

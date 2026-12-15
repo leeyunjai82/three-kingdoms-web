@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8f2a1e"/><stop offset="1" stop-color="#5a160f"/></linearGradient>
+    <linearGradient id="gd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f3d27a"/><stop offset="1" stop-color="#c9973a"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#bg)"/>
+  <rect x="28" y="28" width="456" height="456" rx="76" fill="none" stroke="url(#gd)" stroke-width="10"/>
+  <!-- 성문 누각: 겹처마 지붕 두 층과 성벽 -->
+  <path fill="url(#gd)" d="M120 214 L256 150 L392 214 Q404 222 418 218 L410 236 Q392 240 376 230 L136 230 Q120 240 102 236 L94 218 Q108 222 120 214 Z"/>
+  <rect x="166" y="230" width="180" height="40" fill="#f6e7c4"/>
+  <rect x="176" y="232" width="12" height="38" fill="#a3291c"/><rect x="226" y="232" width="12" height="38" fill="#a3291c"/>
+  <rect x="274" y="232" width="12" height="38" fill="#a3291c"/><rect x="324" y="232" width="12" height="38" fill="#a3291c"/>
+  <path fill="url(#gd)" d="M96 290 L256 230 L416 290 Q430 298 446 294 L438 314 Q418 318 400 306 L112 306 Q94 318 74 314 L66 294 Q82 298 96 290 Z"/>
+  <path fill="#e9dcbf" d="M92 306 H420 V412 H92 Z"/>
+  <path fill="#5a160f" d="M216 412 V360 A40 40 0 0 1 296 360 V412 Z"/>
+  <g fill="#e9dcbf"><rect x="92" y="290" width="28" height="18"/><rect x="140" y="290" width="28" height="18"/><rect x="344" y="290" width="28" height="18"/><rect x="392" y="290" width="28" height="18"/></g>
+</svg>
