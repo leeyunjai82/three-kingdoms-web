@@ -701,7 +701,7 @@ export class BattleScene {
       }
       /* 병력 띠 */
       const ratio = Math.max(0, Math.min(1, u.troops / Math.max(1, u.maxTroops)));
-      const bk = `${Math.round(ratio * 40)}:${u.morale > 30 ? 1 : 0}:${u.confused > 0 ? 1 : 0}`;
+      const bk = `${Math.round(ratio * 40)}:${u.troops}:${u.morale > 30 ? 1 : 0}:${u.confused > 0 ? 1 : 0}`;
       if (bk !== v.barKey) { v.barKey = bk; drawBar(v.bar, ratio, u.troops, u.confused > 0); }
       (v.ring.material as THREE.MeshBasicMaterial).opacity = sel === u.uid ? 0.95 : 0.0;
       const dim = u.acted && sideToAct === u.side;
@@ -784,8 +784,8 @@ export class BattleScene {
     g.add(flag);
 
     const bar = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, transparent: true }));
-    bar.scale.set(1.2, 0.2125, 1);
-    bar.position.set(0, 2.15, 0);
+    bar.center.set(0.5, 0);
+    bar.position.set(0, 1.92, 0);
     bar.renderOrder = 9;
     g.add(bar);
 
@@ -1047,6 +1047,8 @@ export class BattleScene {
       this.labels.userData.ls = ls;
       for (const c of this.labels.children) c.scale.set(c.userData.w * ls, c.userData.h * ls, 1);
     }
+    /* 거리 1에서 CSS 화소 하나가 차지하는 세계 길이 */
+    const perPx = 2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / Math.max(1, this.renderer.domElement.clientHeight);
     /* 부대 이동(살짝 뛰듯이)·돌진 */
     for (const v of this.units.values()) {
       const k = Math.min(1, (t - v.t0) / 0.42);
@@ -1094,9 +1096,10 @@ export class BattleScene {
       }
       pos.needsUpdate = true;
       v.body.position.y = Math.abs(Math.sin(t * 2 + v.g.id)) * 0.015;
-      /* 병력 띠는 다가가도 화면을 덮지 않게 */
-      const bs = Math.max(0.42, Math.min(1.25, this.camera.position.distanceTo(v.g.position) / 15));
-      v.bar.scale.set(1.2 * bs, 0.2125 * bs, 1);
+      /* 병력 띠 — 멀어도 숫자가 읽히고, 다가가도 화면을 덮지 않게 화면 화소로 폭을 묶는다 */
+      const unit = this.camera.position.distanceTo(v.g.position) * perPx;
+      const bw = Math.min(BAR_MAX, Math.max(BAR_PX[0] * unit, Math.min(BAR_PX[1] * unit, 1.35)));
+      v.bar.scale.set(bw, bw * BAR_H / BAR_W, 1);
       /* 적 쪽으로 천천히 돌아선다 */
       let dr = v.face - v.body.rotation.y;
       dr = Math.atan2(Math.sin(dr), Math.cos(dr));
@@ -1155,23 +1158,28 @@ export class BattleScene {
 
 /* ───────── 도구 ───────── */
 
+/** 병력 띠 그림 크기, 화면에서의 폭(CSS 화소 최소·최대), 옆 부대를 덮지 않을 폭(세계 단위) */
+const BAR_W = 192, BAR_H = 68, BAR_PX = [58, 96], BAR_MAX = 2;
+
+/** 병력 띠 — 큰 숫자 아래 얇은 막대 */
 function drawBar(sp: THREE.Sprite, ratio: number, troops: number, confused: boolean) {
   const cv = document.createElement('canvas');
-  cv.width = 192; cv.height = 34;
+  cv.width = BAR_W; cv.height = BAR_H;
   const x = cv.getContext('2d')!;
   x.fillStyle = 'rgba(10,6,3,0.8)';
-  x.fillRect(0, 10, 192, 22);
+  x.fillRect(10, 50, 172, 16);
   x.fillStyle = ratio > 0.5 ? '#8be08f' : ratio > 0.25 ? '#e8c25a' : '#ef7d6b';
-  x.fillRect(3, 13, 186 * ratio, 16);
-  x.font = `800 17px ${FONT}`;
+  x.fillRect(13, 53, 166 * ratio, 10);
+  x.font = `800 48px ${FONT}`;
   x.textAlign = 'center';
   x.textBaseline = 'middle';
-  x.lineWidth = 4;
-  x.strokeStyle = '#000';
+  x.lineJoin = 'round';
+  x.lineWidth = 9;
+  x.strokeStyle = 'rgba(10,6,3,0.9)';
   const t = (confused ? '混 ' : '') + troops.toLocaleString('ko-KR');
-  x.strokeText(t, 96, 22);
+  x.strokeText(t, 96, 27, 182);
   x.fillStyle = '#fff';
-  x.fillText(t, 96, 22);
+  x.fillText(t, 96, 27, 182);
   const m = sp.material as THREE.SpriteMaterial;
   m.map?.dispose();
   m.map = tex(cv);
