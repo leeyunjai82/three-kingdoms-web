@@ -51,7 +51,7 @@ npm run build      # tsc && vite build → dist/
 | `src/engine/` | 규칙. `turn.ts`(달 진행·전투 정산·통일 판정), `battle.ts`(육각 칸 전투·전법·협공·일기토), `ai.ts`(컴퓨터 세력), `commands.ts`(명령), `growth.ts`(장수 성장), `decisions.ts`(매달 결정 카드), `goals.ts`(천명), `events.ts`(역사 사건), `shouts.ts`(전장 대사) |
 | `src/data/` | 도시·도로·지리·장수(`officers/`)·시나리오(`scenarios.ts`, 시작 소속 예외는 `overrides`)·보물 |
 | `src/ui/` | React 화면. `Game.tsx`(본 화면·메뉴), `CityPanel`·`CommandSheet`(명령), `BattleView.tsx`(전투), `MapView.tsx`(2D/3D 지도 전환) |
-| `src/ui/three/` | three.js. `BattleScene.ts`(3D 전장), `battleModels.ts`(병사·장수·배·성·집 모형, 캔버스 무늬), `battleEnv.ts`(하늘·들판·강줄기·먼 산), `surface.ts`(땅·물·바람 셰이더 조각과 잡음 무늬), `flora.ts`(나무·풀 모양), `particles.ts`(날씨·먼지·불티), `sceneUtil.ts`(정리·합치기 도구), `WorldScene.ts`(3D 천하 지도), `gpu.ts`(GPU 판정·화질 설정) |
+| `src/ui/three/` | three.js. `BattleScene.ts`(3D 전장), `battleModels.ts`(병사·장수·배·성·집 모형, 캔버스 무늬), `battleEnv.ts`(하늘·들판·강줄기·먼 산), `surface.ts`(땅·물·바람 셰이더 조각과 잡음 무늬), `flora.ts`(나무·풀 모양), `particles.ts`(날씨·먼지·불티), `sceneUtil.ts`(정리·합치기 도구), `WorldScene.ts`(3D 천하 지도), `cityModel.ts`(지도 위 도시 모형), `gpu.ts`(GPU 판정·화질 설정) |
 | `src/ui/art/` | 2D 그림(초상·전장 바닥·도시 풍경·사건 삽화) |
 | `src/shared/` | 공용 틀(상단 바·도움말·저장소·서비스 워커). 원래 게임 모음에서 온 것 |
 | `src/audio.ts` | 배경음악·효과음(전부 Web Audio로 합성) |
@@ -72,6 +72,7 @@ npm run build      # tsc && vite build → dist/
 - 성·집처럼 움직이지 않는 모형은 `mergeStatic` 으로 재질마다 합친다(그리기 호출 1,600 → 160회). 새 모형도 `add()` 로 넣으면 합쳐진다.
 - 그림체는 사실성 위주다. 병사·말은 `loft()`(굵기가 변하는 관)로 빚고, 나무·풀은 `flora.ts` 가 그린 잎무늬 판(`Surface.foliage`), 바위·흙벽·기와는 `Surface.weathered` 로 때와 결을 입힌다.
   `flatShading` 이나 원색은 쓰지 않는다. 세력 색은 `tintsOf` 로 가라앉히고, 병종·세력은 깃발로 알아보게 한다. 성벽은 후한 때의 판축(다진 흙) 벽이다.
+- 천하 지도의 도시는 크기별 모형 셋을 나눠 쓰고, 흙벽·기와·회벽 무늬를 한 장에 모아 도시마다 한 번에 그린다(정점 속성 `aCell` = 무늬 칸). 도시 둘레 땅은 `levelCities()` 가 평평하게 고른다.
 - 작은 화면(짧은 변 500px 미만)·낮은 화질은 `lite` — 병사·잎·풀 수, 셰이더 무늬 겹침, 화소 배율(1.6)을 줄인다.
 - 점광원(`PointLight`)을 넣고 빼지 않는다 — 개수가 바뀌면 모든 재질이 다시 만들어져 멈칫한다. 불빛은 더하기 합성 판으로 낸다.
 - 하늘·지도 바깥은 `toneMapped: false`. 안개 빛깔이 톤 보정을 받지 않아서, 켜 두면 지평선에 띠가 생긴다.

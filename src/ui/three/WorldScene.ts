@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { CITIES, MAP_H, MAP_W, ROADS, project } from '../../data/cities';
 import { LAKES, REGION_LABELS, RIVERS } from '../../data/geo';
@@ -10,7 +9,7 @@ import { CELLS, EDGES, HEIGHT_URL, LAND_URL, PT, TERRAIN_URL, ZHOU_LABELS } from
 import { seasonOf } from '../labels';
 import { surname } from '../art/util';
 import { makeSky } from './battleEnv';
-import { eaveRoof } from './battleModels';
+import { castleGeometry, castleMaterial } from './cityModel';
 import { FrameWatch, keepQuality, type SceneOpt } from './gpu';
 import { cullDry, disposeDeep, smooth } from './sceneUtil';
 import { Surface, noiseAt } from './surface';
@@ -73,7 +72,7 @@ export class WorldScene {
   private seaMesh: THREE.Mesh | null = null;
   /** 성 모형(크기 셋) — 모든 도시가 나눠 쓴다 */
   private castles: THREE.BufferGeometry[] = [];
-  private castleMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
+  private castleSkin = castleMaterial();
   private shadows: boolean;
   private low: boolean;
   private loaded = false;
@@ -94,7 +93,6 @@ export class WorldScene {
     this.renderer.shadowMap.enabled = this.shadows;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
-    this.castleMat.userData.shared = true;
     this.surface.cloud.value = 0.2;
     el.appendChild(this.renderer.domElement);
     this.renderer.domElement.className = 'sg-map3d-canvas';
@@ -180,6 +178,7 @@ export class WorldScene {
       }
       this.heights[j * this.hw + i] = sum / n;
     }
+    this.levelCities();
     /* 지형 판 */
     const segX = this.low ? 175 : 350, segZ = this.low ? 150 : 300;
     const geo = new THREE.PlaneGeometry(MAP_W * SC, MAP_H * SC, segX, segZ);
@@ -221,6 +220,28 @@ export class WorldScene {
       this.scene.add(sea);
     }
     this.makeClouds();
+  }
+
+  /** 도시 자리를 고른다 — 비탈이 성 안으로 솟거나 성이 산에 묻히지 않게. 가까운 도시끼리는 높이를 섞는다 */
+  private levelCities() {
+    const H = this.heights!, kx = (MAP_W * SC) / (this.hw - 1), kz = (MAP_H * SC) / (this.hh - 1), R0 = 1.9, R1 = 3.8;
+    const sum = new Float32Array(H.length), top = new Float32Array(H.length), tot = new Float32Array(H.length);
+    for (const c of CITIES) {
+      const X = PT[c.id][0] * SC, Z = PT[c.id][1] * SC, cells: [number, number][] = [];
+      let h = 0, n = 0;
+      for (let j = Math.max(0, Math.floor((Z - R1) / kz)); j <= Math.min(this.hh - 1, Math.ceil((Z + R1) / kz)); j++) {
+        for (let i = Math.max(0, Math.floor((X - R1) / kx)); i <= Math.min(this.hw - 1, Math.ceil((X + R1) / kx)); i++) {
+          const k = j * this.hw + i, d = Math.hypot(i * kx - X, j * kz - Z);
+          /* 바다는 그대로 둔다 */
+          if (d > R1 || H[k] < 0.05) continue;
+          if (d < 1.5) { h += H[k]; n++; }
+          cells.push([k, 1 - smooth(R0, R1, d)]);
+        }
+      }
+      if (!n) continue;
+      for (const [k, w] of cells) { sum[k] += (h / n) * w; tot[k] += w; top[k] = Math.max(top[k], w); }
+    }
+    for (let k = 0; k < H.length; k++) if (tot[k] > 0) H[k] += (sum[k] / tot[k] - H[k]) * top[k];
   }
 
   heightAt(x: number, z: number): number {
@@ -403,7 +424,7 @@ export class WorldScene {
     g.userData.city = id;
     const k = [0.9, 1.15, 1.45][size];
     const M = (c: string, rough = 0.8) => new THREE.MeshStandardMaterial({ color: c, roughness: rough, flatShading: true });
-    const castle = new THREE.Mesh(this.castles[size] ??= castleGeometry(size), this.castleMat);
+    const castle = new THREE.Mesh(this.castles[size] ??= castleGeometry(size), this.castleSkin.mat);
     castle.scale.setScalar(k);
     castle.castShadow = castle.receiveShadow = this.shadows;
     g.add(castle);
@@ -544,6 +565,7 @@ export class WorldScene {
     this.hemi.color.set(se === 'winter' ? '#eaf0f4' : se === 'autumn' ? '#f6e2c2' : '#f6eed8');
     const l = this.sky.setLook('맑음', se);
     this.sea.uniforms.uSky.value.set(se === 'winter' ? '#c3d5e2' : '#b9d3e0');
+    this.castleSkin.snow.value = se === 'winter' ? 0.3 : 0;
     (this.scene.fog as THREE.Fog).color.set(l.horizon);
     (this.scene.background as THREE.Color).set(l.horizon);
     (this.beyond.material as THREE.MeshBasicMaterial).color.set(l.horizon);
@@ -680,66 +702,9 @@ export class WorldScene {
     this.surface.dispose();
     this.sea.mat.dispose();
     for (const g of this.castles) g?.dispose();
-    this.castleMat.dispose();
+    this.castleSkin.dispose();
     disposeDeep(this.scene);
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
-}
-
-/**
- * 도시 성 모형(크기 0·1·2) — 성가퀴 두른 성벽·네 귀 망루·문루·본전·민가를 정점 색으로 칠해 한 덩어리로 합친다.
- * 깃발만 세력마다 달라서 모형은 크기별로 하나씩만 만든다.
- */
-function castleGeometry(size: number): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const add = (src: THREE.BufferGeometry, color: string, x: number, y: number, z: number, rot = 0) => {
-    const g = src.index ? src.toNonIndexed() : src;
-    if (g !== src) src.dispose();
-    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
-    g.rotateY(rot);
-    g.translate(x, y, z);
-    const c = new THREE.Color(color), n = g.attributes.position.count, a = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3);
-    g.setAttribute('color', new THREE.BufferAttribute(a, 3));
-    parts.push(g);
-  };
-  const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
-  const WALL = '#b09a74', TOP = '#c4b18b', ROOF = size === 2 ? '#a98a4c' : '#7a4a3a', GRAY = '#5e6462', PLASTER = '#cdbf9f', RED = '#6f2f25';
-  const hx = 0.86, hz = 0.76, wh = 0.42;
-  add(box(hx * 2, 0.06, hz * 2), '#8f8062', 0, 0.03, 0);
-  /* 비탈에 서도 뜨지 않게 밑동을 깊게 */
-  add(box(hx * 2 + 0.12, 0.9, hz * 2 + 0.12), '#7f7156', 0, -0.44, 0);
-  for (const s of [-1, 1]) {
-    add(box(hx * 2, wh, 0.14), WALL, 0, wh / 2, s * hz);
-    add(box(0.14, wh, hz * 2), WALL, s * hx, wh / 2, 0);
-    for (let i = 0; i < 9; i++) add(box(0.1, 0.08, 0.05), TOP, -hx + 0.1 + i * ((hx * 2 - 0.2) / 8), wh + 0.04, s * (hz + 0.045));
-    for (let i = 0; i < 8; i++) add(box(0.05, 0.08, 0.1), TOP, s * (hx + 0.045), wh + 0.04, -hz + 0.1 + i * ((hz * 2 - 0.2) / 7));
-    for (const e of [-1, 1]) {
-      add(box(0.3, 0.6, 0.3), WALL, s * hx, 0.3, e * hz);
-      add(box(0.34, 0.05, 0.34), TOP, s * hx, 0.62, e * hz);
-      if (size >= 1) { add(box(0.2, 0.15, 0.2), PLASTER, s * hx, 0.72, e * hz); add(eaveRoof(0.42, 0.42, 0.18), GRAY, s * hx, 0.79, e * hz); }
-    }
-  }
-  /* 문루 */
-  add(box(0.5, 0.52, 0.24), WALL, 0, 0.26, hz);
-  add(box(0.2, 0.3, 0.26), '#2a1a0e', 0, 0.15, hz + 0.005);
-  add(box(0.36, 0.16, 0.18), PLASTER, 0, 0.6, hz);
-  add(eaveRoof(0.6, 0.38, 0.2), RED, 0, 0.67, hz);
-  /* 본전 */
-  add(box(0.86, 0.12, 0.64), TOP, 0, 0.12, -0.12);
-  add(box(0.66, 0.26, 0.42), PLASTER, 0, 0.31, -0.12);
-  for (let i = 0; i < 5; i++) add(box(0.035, 0.26, 0.035), RED, -0.34 + i * 0.17, 0.31, 0.12);
-  add(eaveRoof(1.0, 0.74, 0.26), ROOF, 0, 0.44, -0.12);
-  if (size >= 1) { add(box(0.42, 0.22, 0.28), PLASTER, 0, 0.72, -0.12); add(eaveRoof(0.68, 0.5, 0.24), ROOF, 0, 0.82, -0.12); }
-  if (size === 2) { add(box(0.24, 0.18, 0.18), PLASTER, 0, 1.08, -0.12); add(eaveRoof(0.44, 0.36, 0.24), ROOF, 0, 1.16, -0.12); }
-  /* 민가 — 큰 도시일수록 성 밖까지 */
-  const homes: [number, number][] = [[-0.6, 0.42], [0.6, 0.42], [-0.62, -0.1], [0.62, -0.1], [-0.58, -0.52], [0.58, -0.52]];
-  if (size >= 1) homes.push([-1.2, 0.5], [-1.25, -0.2], [1.22, 0.62], [-0.5, 1.12], [0.62, 1.1]);
-  if (size === 2) homes.push([1.28, -0.45], [-1.05, 0.98], [1.1, 1.05], [-0.3, -1.08], [0.5, -1.1]);
-  homes.forEach(([x, z], i) => { const r = i % 2 ? Math.PI / 2 : 0; add(box(0.16, 0.34, 0.12), PLASTER, x, -0.05, z, r); add(eaveRoof(0.26, 0.2, 0.09), i % 3 ? GRAY : '#7a4a34', x, 0.11, z, r); });
-  const out = mergeGeometries(parts)!;
-  parts.forEach((g) => g.dispose());
-  out.userData.shared = true;
-  return out;
 }
