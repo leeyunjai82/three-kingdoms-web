@@ -24,7 +24,7 @@ export default function WorldMap3D({ s, rev, selected, onSelect, marks, viewer, 
       return;
     }
     onView({ zoom: (f) => scene.current?.zoom(f), overview: () => scene.current?.overview() });
-    return () => { onView(null); scene.current?.dispose(); scene.current = null; };
+    return () => { onView(null); scene.current?.dispose(); scene.current = null; focused.current = null; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {

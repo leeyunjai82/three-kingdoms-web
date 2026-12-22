@@ -56,8 +56,9 @@ function footSoldier(kind: UnitKind, t: Tints): THREE.BufferGeometry[] {
     part(box(0.045, 0.16, 0.055), C.dark, [-0.032, 0.08, 0]),
     part(box(0.045, 0.16, 0.055), C.dark, [0.032, 0.08, 0]),
     part(cyl(0.062, 0.088, 0.085, 6), t.dark, [0, 0.18, 0]),
-    part(box(0.125, 0.14, 0.085), t.main, [0, 0.27, 0]),
-    part(box(0.13, 0.025, 0.09), C.leather, [0, 0.205, 0]),
+    part(cyl(0.066, 0.056, 0.14, 8), t.main, [0, 0.27, 0], [0, 0, 0], [1, 1, 0.72]),
+    part(box(0.07, 0.075, 0.012), archer ? C.leather : C.steel, [0, 0.285, 0.045]),
+    part(cyl(0.063, 0.063, 0.022, 8), C.leather, [0, 0.207, 0], [0, 0, 0], [1, 1, 0.78]),
     part(box(0.05, 0.03, 0.075), archer ? C.leather : C.steel, [-0.078, 0.335, 0]),
     part(box(0.05, 0.03, 0.075), archer ? C.leather : C.steel, [0.078, 0.335, 0]),
     part(box(0.036, 0.13, 0.042), t.dark, [-0.084, 0.265, 0.012], [0.25, 0, 0]),
@@ -94,18 +95,25 @@ function rider(t: Tints, horseColor: string, general: boolean): THREE.BufferGeom
   const hc = horseColor, mane = general ? C.dark : C.horseB;
   const helm = general ? C.gold : C.steel;
   const p: THREE.BufferGeometry[] = [
-    part(box(0.1, 0.12, 0.3), hc, [0, 0.24, 0]),
-    part(box(0.065, 0.15, 0.075), hc, [0, 0.34, 0.15], [-0.55, 0, 0]),
-    part(box(0.055, 0.065, 0.13), hc, [0, 0.405, 0.225], [0.35, 0, 0]),
-    part(box(0.02, 0.09, 0.1), mane, [0, 0.38, 0.13], [-0.55, 0, 0]),
-    part(box(0.03, 0.19, 0.035), hc, [-0.035, 0.095, 0.11]),
-    part(box(0.03, 0.19, 0.035), hc, [0.035, 0.095, 0.11]),
-    part(box(0.03, 0.19, 0.035), hc, [-0.035, 0.095, -0.11]),
-    part(box(0.03, 0.19, 0.035), hc, [0.035, 0.095, -0.11]),
-    part(box(0.022, 0.12, 0.022), mane, [0, 0.24, -0.17], [0.55, 0, 0]),
+    /* 말 — 몸통·가슴·엉덩이를 둥글게, 다리는 가늘게 */
+    part(ball(0.068, 8, 6), hc, [0, 0.245, 0], [0, 0, 0], [0.86, 0.95, 2.1]),
+    part(ball(0.066, 7, 5), hc, [0, 0.25, 0.095], [0, 0, 0], [0.92, 1.05, 1]),
+    part(ball(0.07, 7, 5), hc, [0, 0.255, -0.1], [0, 0, 0], [0.95, 1, 1]),
+    part(cyl(0.03, 0.05, 0.17, 7), hc, [0, 0.335, 0.155], [0.62, 0, 0], [0.8, 1, 1.15]),
+    part(cyl(0.018, 0.034, 0.125, 7), hc, [0, 0.395, 0.24], [1.95, 0, 0], [0.85, 1, 1]),
+    part(new THREE.ConeGeometry(0.01, 0.035, 4), hc, [-0.017, 0.44, 0.195]),
+    part(new THREE.ConeGeometry(0.01, 0.035, 4), hc, [0.017, 0.44, 0.195]),
+    part(box(0.014, 0.15, 0.04), mane, [0, 0.37, 0.13], [0.62, 0, 0]),
+    ...([[-0.036, 0.11, 0.12], [0.036, 0.11, -0.1], [-0.036, -0.11, 0.1], [0.036, -0.11, -0.12]] as const).flatMap(([x, z, tilt]) => [
+      part(cyl(0.024, 0.014, 0.12, 5), hc, [x, 0.16, z], [tilt, 0, 0]),
+      part(cyl(0.012, 0.011, 0.1, 5), hc, [x, 0.06, z - tilt * 0.08]),
+      part(cyl(0.015, 0.018, 0.022, 5), mane, [x, 0.011, z - tilt * 0.08]),
+    ]),
+    part(new THREE.ConeGeometry(0.024, 0.16, 5), mane, [0, 0.2, -0.19], [-0.28, 0, 0]),
     part(box(0.12, 0.022, 0.14), t.main, [0, 0.31, -0.01]),
     /* 사람 */
-    part(box(0.1, 0.13, 0.075), t.main, [0, 0.39, -0.01]),
+    part(cyl(0.056, 0.046, 0.13, 8), t.main, [0, 0.39, -0.01], [0, 0, 0], [1, 1, 0.76]),
+    part(box(0.06, 0.07, 0.012), general ? C.gold : C.steel, [0, 0.4, 0.032]),
     part(box(0.12, 0.03, 0.08), C.steel, [0, 0.45, -0.01]),
     part(box(0.032, 0.11, 0.04), t.dark, [-0.07, 0.385, 0.02], [0.5, 0, 0]),
     part(box(0.032, 0.11, 0.04), t.dark, [0.07, 0.385, 0.02], [0.5, 0, 0]),
@@ -120,7 +128,7 @@ function rider(t: Tints, horseColor: string, general: boolean): THREE.BufferGeom
   ];
   if (general) {
     /* 망토와 큰 깃털 */
-    p.push(part(box(0.12, 0.19, 0.012), t.bright, [0, 0.4, -0.065], [0.3, 0, 0]));
+    p.push(part(cyl(0.045, 0.085, 0.24, 7), t.bright, [0, 0.375, -0.075], [0.32, 0, 0], [1, 1, 0.22]));
     p.push(part(cyl(0.006, 0.02, 0.12, 4), C.red, [0, 0.6, -0.03], [-0.5, 0, 0]));
   } else {
     p.push(part(cyl(0.005, 0.005, 0.3, 4), C.wood, [0, 0.57, -0.06]));
@@ -191,7 +199,7 @@ function formation(n: number, cols: number, dx: number, dz: number, jitter: (k: 
 export interface UnitModel {
   /** 진형 전체(이 그룹을 돌려 적 쪽을 보게 한다) */
   body: THREE.Group;
-  /** 병사 무리(인스턴스) — 숨쉬기·행군 흔들림에 쓴다 */
+  /** 병사 무리(인스턴스) — 행군할 때 저마다 들썩이게 한다 */
   troops: THREE.InstancedMesh[];
   base: THREE.Matrix4[][];
 }
@@ -589,57 +597,55 @@ export function disposeShared() {
 export interface Peak { x: number; y: number; z: number; w: number; h: number; snow: boolean }
 
 /**
- * 바위산 덩어리 — 울퉁불퉁하게 비튼 다면체를 위로 갈수록 좁혀 쌓고, 높이에 따라 풀·바위·눈 빛깔을 칠한다.
- * 같은 꼭짓점은 같은 만큼 비틀어(위치로 난수) 틈이 벌어지지 않는다. 모두 한 덩어리로 합쳐 한 번에 그린다.
+ * 바위산 — 봉우리에서 갈라져 내려오는 능선을 고리(높이 단)로 쌓아 만든다.
+ * 단마다 반지름을 능선·골짜기로 흔들고, 면마다 높이·기울기에 따라 풀·바위·눈 빛깔을 칠한다. 모두 한 덩어리로 합쳐 한 번에 그린다.
  */
 export function massif(list: Peak[], season: string): THREE.Mesh | null {
   if (!list.length) return null;
   const winter = season === 'winter', autumn = season === 'autumn';
-  const grass = new THREE.Color(winter ? '#c9cfc6' : autumn ? '#8a7a40' : '#5d7a36');
-  const rock = new THREE.Color('#857a66'), rock2 = new THREE.Color('#6a6152'), snow = new THREE.Color('#f2f4f5');
-  const hash = (x: number, y: number, z: number) => {
-    const n = Math.sin(Math.round(x * 1000) * 12.9898 + Math.round(y * 1000) * 78.233 + Math.round(z * 1000) * 37.719) * 43758.5453;
-    return n - Math.floor(n);
-  };
-  const parts: THREE.BufferGeometry[] = [];
+  const grass = new THREE.Color(winter ? '#c9cfc6' : autumn ? '#94833f' : '#5f7d36'), grass2 = new THREE.Color(winter ? '#b3bbb4' : autumn ? '#7a6a34' : '#4a662c');
+  const rock = new THREE.Color('#8f8470'), rock2 = new THREE.Color('#665d50'), snow = new THREE.Color('#f2f4f5');
+  const SEG = 14, RING = 7;
+  const pos: number[] = [], col: number[] = [];
+  const va = new THREE.Vector3(), vb = new THREE.Vector3(), c = new THREE.Color();
   list.forEach((pk, idx) => {
-    const g = new THREE.IcosahedronGeometry(1, 1);
-    const pos = g.attributes.position as THREE.BufferAttribute;
-    const col = new Float32Array(pos.count * 3);
-    const tw = 0.6 + (idx % 5) * 0.13;
-    for (let i = 0; i < pos.count; i++) {
-      let x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      const r = 0.82 + hash(x, y, z) * 0.36;
-      x *= r; y *= r; z *= r;
-      const f = (y + 1) / 2;
-      /* 위로 갈수록 좁게, 살짝 비틀어 */
-      const narrow = 1 - 0.62 * f;
-      const a = f * tw;
-      const nx = (x * Math.cos(a) - z * Math.sin(a)) * narrow, nz = (x * Math.sin(a) + z * Math.cos(a)) * narrow;
-      const wy = pk.y + (y + 0.35) * pk.h * 0.74;
-      pos.setXYZ(i, pk.x + nx * pk.w, wy, pk.z + nz * pk.w);
-      const fh = (wy - pk.y) / pk.h;
-      const c = fh < 0.22 ? grass : fh > 0.72 && pk.snow ? snow : hash(x + 1, y, z) < 0.5 ? rock : rock2;
-      col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+    let s = (idx * 7919 + 17) | 0;
+    const rnd = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+    const n = 3 + (idx % 3), ph = rnd() * 6, tw = (rnd() - 0.5) * 0.9, lx = (rnd() - 0.5) * 0.3, lz = (rnd() - 0.5) * 0.3;
+    const ring: THREE.Vector3[][] = [];
+    for (let r = 0; r <= RING; r++) {
+      const f = r / RING, row: THREE.Vector3[] = [];
+      for (let k = 0; k < SEG; k++) {
+        const a = (k / SEG) * Math.PI * 2;
+        /* 능선(솟은 줄)과 골 — 위로 갈수록 뚜렷하게 */
+        const rib = Math.abs(Math.sin((a + ph) * n * 0.5 + f * tw * 3));
+        const rad = pk.w * 1.35 * Math.pow(1 - f, 0.82) * (0.72 + rib * 0.42) * (0.88 + rnd() * 0.24) + 0.015;
+        const y = pk.h * (f + (r > 0 && r < RING ? (rnd() - 0.5) * 0.09 + (rib - 0.6) * 0.1 : 0));
+        row.push(new THREE.Vector3(pk.x + Math.cos(a) * rad + lx * f * pk.w, pk.y + y, pk.z + Math.sin(a) * rad + lz * f * pk.w));
+      }
+      ring.push(row);
     }
-    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    g.deleteAttribute('uv');
-    g.computeVertexNormals();
-    parts.push(g);
+    const tri = (p: THREE.Vector3, q: THREE.Vector3, r: THREE.Vector3) => {
+      va.subVectors(q, p); vb.subVectors(r, p); va.cross(vb).normalize();
+      const fh = ((p.y + q.y + r.y) / 3 - pk.y) / pk.h, j = rnd();
+      const snowAt = (winter ? 0.5 : 0.7) + (j - 0.5) * 0.16;
+      if (pk.snow && fh > snowAt && va.y > 0.3) c.copy(snow);
+      else if (fh < 0.2 + j * 0.16 || va.y > 0.78) c.copy(grass).lerp(grass2, j);
+      else c.copy(rock2).lerp(rock, Math.min(1, Math.max(0, va.y * 1.1 + (j - 0.5) * 0.5)));
+      for (const v of [p, q, r]) { pos.push(v.x, v.y, v.z); col.push(c.r, c.g, c.b); }
+    };
+    for (let r = 0; r < RING; r++) for (let k = 0; k < SEG; k++) {
+      const k2 = (k + 1) % SEG;
+      tri(ring[r][k], ring[r + 1][k], ring[r][k2]);
+      tri(ring[r][k2], ring[r + 1][k], ring[r + 1][k2]);
+    }
   });
-  const geo = mergeGeometries(parts)!;
-  for (const p of parts) p.dispose();
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.computeVertexNormals();
   const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.95 }));
   m.castShadow = true;
   m.receiveShadow = true;
   return m;
-}
-
-/** 풀포기 — 세 잎 원뿔 하나 */
-export function tuftGeometry() {
-  const parts = [0, 1, 2].map((i) => part(new THREE.ConeGeometry(0.022, 0.13, 3), '#ffffff', [Math.cos(i * 2.1) * 0.025, 0.06, Math.sin(i * 2.1) * 0.025], [Math.cos(i * 2.1) * 0.35, 0, Math.sin(i * 2.1) * 0.35]));
-  const g = merge(parts);
-  g.deleteAttribute('color');
-  g.userData.shared = false;
-  return g;
 }

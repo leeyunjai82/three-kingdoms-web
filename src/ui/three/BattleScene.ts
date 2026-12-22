@@ -6,14 +6,19 @@ import { KINDS, type UnitKind } from '../../engine/units';
 import { HEX_R, HEX_W, hexCenter, paintGround } from '../art/battlefield';
 import { seasonOf } from '../labels';
 import { FrameWatch, keepQuality, type SceneOpt } from './gpu';
-import { buildEnv, groundColor, type Env } from './battleEnv';
-import { buildMats, buildUnit, disposeShared, gatehouse, house, massif, palace, passGate, rubble, tower, tuftGeometry, wallSeg, type Peak } from './battleModels';
+import { buildEnv, groundColor, type Env, type RiverMouth } from './battleEnv';
+import { buildMats, buildUnit, disposeShared, gatehouse, house, massif, palace, passGate, rubble, tower, wallSeg, type Peak } from './battleModels';
+import { GRASS, LEAVES, PINE, broadCrown, flowerGeometry, grassGeometry, pineCrown, trunkGeometry } from './flora';
+import { Puffs, Weather } from './particles';
+import { cullDry, disposeDeep, mergeStatic, mulberry, smooth } from './sceneUtil';
+import { Surface } from './surface';
 
 /**
  * 3D 전장 — 2D 전장과 같은 칸·같은 규칙을 three.js로 세운다.
  * 땅은 높이를 준 판에 2D 바닥 그림을 입히고, 숲·바위산·집·성벽·성문·본진·다리·부대는 3D 모형으로 올린다(battleModels.ts).
  * 판 바깥은 하늘·들판·숲 띠·먼 산(battleEnv.ts)으로 이어 탁자 위 모형이 아니라 들판의 싸움처럼 보이게 한다.
  * 전법·일기토 때는 카메라가 낮게 내려가 맞붙는 자리를 비춘 뒤 돌아온다.
+ * 땅·물·풀잎의 겉모습은 surface.ts, 비·눈·먼지·불티는 particles.ts가 맡는다.
  * 화면(React)은 칸 누르기와 수치만 맡고, 이 클래스는 그리기와 움직임만 맡는다.
  */
 
@@ -27,6 +32,8 @@ const HEIGHT: Record<TileType, number> = {
 const WATERY = new Set<TileType>(['water', 'ford', 'bridge']);
 /** 바닥을 판 밖으로 넓히는 폭(단위) */
 const MARGIN = 6;
+/** 물 높이 */
+const WATER = -0.16;
 const WALLISH = new Set<TileType>(['wall', 'gate', 'breach']);
 const DIRS_EVEN: [number, number][] = [[1, 0], [0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1]];
 const DIRS_ODD: [number, number][] = [[1, 0], [1, -1], [0, -1], [-1, 0], [0, 1], [1, 1]];
@@ -55,6 +62,13 @@ interface UnitView {
   t0: number;
   lungeTo: THREE.Vector3 | null;
   lungeT0: number;
+  /** 병사 무리와 제자리 행렬(행군 때 들썩이고 돌아온다) */
+  troops: THREE.InstancedMesh[];
+  base: THREE.Matrix4[][];
+  /** 들썩이는 중인가 */
+  stir: boolean;
+  dust: number;
+  hit: boolean;
 }
 
 interface Anim { t0: number; dur: number; step: (k: number) => void; done?: () => void }
@@ -85,6 +99,11 @@ function textSprite(text: string, color: string, size = 64, stroke = '#120a04'):
   return sp;
 }
 
+/* 매 장면 새로 만들지 않으려고 돌려 쓰는 것 */
+const STEP = new THREE.Matrix4();
+const TMP = new THREE.Vector3();
+const SHAKE = new THREE.Vector3();
+
 export class BattleScene {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -98,8 +117,16 @@ export class BattleScene {
   private hgH = 0;
   private terrain: THREE.Group = new THREE.Group();
   private ground: THREE.Mesh | null = null;
-  private water: THREE.Mesh | null = null;
-  private waterTex: THREE.Texture | null = null;
+  private tiles: TileType[] = [];
+  private surface = new Surface();
+  private water = this.surface.water();
+  private weather: Weather;
+  private puffs: Puffs;
+  /** 불타는 칸 가운데(연기·불티가 오르는 자리) */
+  private burning: THREE.Vector3[] = [];
+  private lastT = 0;
+  /** 넓힌 판의 실제 폭(격자에 맞춰 조금 다르다) */
+  private margin = new THREE.Vector2(MARGIN, MARGIN);
   private overlays = new THREE.Group();
   private fxg = new THREE.Group();
   private fires = new THREE.Group();
@@ -114,10 +141,13 @@ export class BattleScene {
   private shakeT = -1;
   private ro: ResizeObserver;
   private flameTex: THREE.Texture;
+  private glowTex: THREE.Texture;
   private seen = new Set<number>();
   private disposed = false;
   private ready = false;
   private low: boolean;
+  /** 휴대폰처럼 작은 화면이거나 낮은 화질 — 풀·잎을 줄인다(작아서 티가 나지 않는다) */
+  private lite: boolean;
   private watch: FrameWatch;
   private env: Env | null = null;
   private lookKey = '';
@@ -136,6 +166,7 @@ export class BattleScene {
     this.renderer.toneMappingExposure = 1.05;
     /* 그림자는 GPU 기기면 휴대폰에서도 켠다(작은 화면은 그림자 지도를 줄여서) */
     const small = Math.min(window.innerWidth, window.innerHeight) < 700;
+    this.lite = this.low || Math.min(window.innerWidth, window.innerHeight) < 500;
     const shadows = !this.low;
     this.renderer.shadowMap.enabled = shadows;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -151,9 +182,12 @@ export class BattleScene {
     this.sun.position.set(-18, 30, 14);
     this.sun.castShadow = shadows;
     this.sun.shadow.mapSize.set(small ? 1024 : 2048, small ? 1024 : 2048);
-    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.025;
     this.scene.add(this.sun, this.sun.target);
-    this.scene.add(this.terrain, this.overlays, this.fires, this.labels, this.fxg);
+    this.weather = new Weather(this.surface.time, this.low);
+    this.puffs = new Puffs(this.low);
+    this.scene.add(this.terrain, this.overlays, this.fires, this.labels, this.fxg, this.weather.group, this.puffs.points);
 
     this.controls = new MapControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -169,17 +203,27 @@ export class BattleScene {
     const fc = document.createElement('canvas');
     fc.width = 64; fc.height = 96;
     const fx = fc.getContext('2d')!;
-    const gr = fx.createRadialGradient(32, 64, 2, 32, 56, 40);
-    gr.addColorStop(0, 'rgba(255,250,200,1)');
-    gr.addColorStop(0.35, 'rgba(255,170,60,0.95)');
-    gr.addColorStop(0.7, 'rgba(220,70,20,0.6)');
-    gr.addColorStop(1, 'rgba(120,20,0,0)');
-    fx.fillStyle = gr;
-    fx.beginPath();
-    fx.moveTo(32, 2); fx.quadraticCurveTo(62, 50, 50, 84); fx.quadraticCurveTo(32, 96, 14, 84); fx.quadraticCurveTo(2, 50, 32, 2);
-    fx.fill();
+    /* 물방울꼴 불꽃 — 부드러운 덩이를 위로 갈수록 좁고 옅게 겹쳐 가장자리가 끊기지 않게 */
+    fx.globalCompositeOperation = 'lighter';
+    for (let k = 0; k < 9; k++) {
+      const f = k / 8, y = 70 - f * 52, r = 24 * (1 - f * 0.72);
+      const gr = fx.createRadialGradient(32, y, 0, 32, y, r);
+      gr.addColorStop(0, `rgba(255,${Math.round(150 - f * 70)},${Math.round(50 - f * 40)},${0.34 - f * 0.1})`);
+      gr.addColorStop(1, 'rgba(200,40,0,0)');
+      fx.fillStyle = gr;
+      fx.fillRect(0, 0, 64, 96);
+    }
     this.flameTex = tex(fc);
     (this.flameTex as THREE.Texture & { shared?: boolean }).shared = true;
+
+    const lc = document.createElement('canvas');
+    lc.width = lc.height = 64;
+    const lx = lc.getContext('2d')!;
+    const lg = lx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    lg.addColorStop(0, 'rgba(255,255,255,0.9)'); lg.addColorStop(0.5, 'rgba(255,255,255,0.3)'); lg.addColorStop(1, 'rgba(255,255,255,0)');
+    lx.fillStyle = lg; lx.fillRect(0, 0, 64, 64);
+    this.glowTex = tex(lc);
+    (this.glowTex as THREE.Texture & { shared?: boolean }).shared = true;
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(el);
@@ -191,7 +235,15 @@ export class BattleScene {
 
   private world(q: number, r: number): THREE.Vector3 {
     const [x, y] = hexCenter(q, r);
-    return new THREE.Vector3(x * S, this.heightAt(x * S, y * S), y * S);
+    return new THREE.Vector3(x * S, this.standAt(x * S, y * S), y * S);
+  }
+
+  /** 딛고 설 높이 — 다리 위는 널판, 물은 수면(배가 뜨는 높이), 그 밖은 땅 */
+  private standAt(x: number, z: number): number {
+    const h = this.toHex(x / S, z / S);
+    const g = this.heightAt(x, z);
+    if (h && this.tiles[h[1] * this.W + h[0]] === 'bridge') return Math.max(g, -0.03);
+    return Math.max(g, h && this.tiles[h[1] * this.W + h[0]] === 'ford' ? WATER - 0.05 : WATER - 0.02);
   }
 
   /** 땅 높이(높이 격자에서 겹선형으로) */
@@ -251,19 +303,27 @@ export class BattleScene {
     /* 높이 격자 */
     const segX = bs.W * 9, segZ = bs.H * 8;
     this.hgW = segX + 1; this.hgH = segZ + 1;
-    const raw = new Float32Array(this.hgW * this.hgH);
+    this.tiles = bs.tiles.map((t) => t.t);
+    const n0 = this.hgW * this.hgH;
+    const raw = new Float32Array(n0), wet = new Float32Array(n0), bed = new Float32Array(n0);
     for (let j = 0; j < this.hgH; j++) for (let i = 0; i < this.hgW; i++) {
       const px = (i / segX) * fw / S, py = (j / segZ) * fh / S;
-      const h = this.toHex(px, py);
-      const t = h ? bs.tiles[h[1] * bs.W + h[0]].t : 'plain';
-      raw[j * this.hgW + i] = HEIGHT[t];
+      /* 판 가장자리 톱니(홀수 줄이 반 칸 밀린 틈)는 가까운 칸으로 메운다 */
+      const h = this.toHex(px, py) ?? this.toHex(px - HEX_W / 2, py) ?? this.toHex(px + HEX_W / 2, py) ?? this.toHex(px, py - HEX_R / 2) ?? this.toHex(px, py + HEX_R / 2);
+      const t = h ? this.tiles[h[1] * bs.W + h[0]] : 'plain';
+      const k = j * this.hgW + i;
+      if (WATERY.has(t)) { wet[k] = 1; bed[k] = HEIGHT[t]; } else raw[k] = HEIGHT[t];
     }
     this.heights = blur(raw, this.hgW, this.hgH, 2, 2);
     /* 산은 더 뾰족하게: 덜 번진 높이를 섞는다 */
     const sharp = blur(raw, this.hgW, this.hgH, 1, 1);
-    for (let k = 0; k < this.heights.length; k++) {
+    /* 물가 — 젖은 칸을 넓게 번지게 해 육각 톱니 대신 부드러운 물굽이로 판다 */
+    const wetB = blur(wet, this.hgW, this.hgH, 3, 2), bedB = blur(bed, this.hgW, this.hgH, 3, 2);
+    for (let k = 0; k < n0; k++) {
       const n = Math.sin(k * 12.9898) * 43758.5453;
-      this.heights[k] = this.heights[k] * 0.55 + sharp[k] * 0.45 + ((n - Math.floor(n)) - 0.5) * 0.03;
+      const land = this.heights[k] * 0.55 + sharp[k] * 0.45 + ((n - Math.floor(n)) - 0.5) * 0.025;
+      const w = smooth(0.32, 0.68, wetB[k]);
+      this.heights[k] = land * (1 - w) + (wetB[k] > 0.01 ? bedB[k] / wetB[k] : 0) * w;
     }
 
     /* 바닥 — 판보다 사방 MARGIN만큼 넓게 같은 재질로 이어 그려, 바깥 들판과의 이음새를 숲 띠 속으로 밀어낸다 */
@@ -277,11 +337,27 @@ export class BattleScene {
     for (let k = 0; k < pos.count; k++) {
       const x = pos.getX(k), z = pos.getZ(k);
       const cx = Math.min(fw, Math.max(0, x)), cz = Math.min(fh, Math.max(0, z));
-      const out = Math.hypot(x - cx, z - cz);
-      /* 판 밖은 가장자리 높이를 1.5단위에 걸쳐 0으로(강·산이 밖으로 뚝 끊기지 않게) */
-      pos.setY(k, out > 0 ? this.heightAt(cx, cz) * Math.max(0, 1 - out / 1.5) - Math.min(0.01, out * 0.01) : this.heightAt(x, z));
+      const out = Math.hypot(x - cx, z - cz), h = this.heightAt(cx, cz);
+      /* 판 밖은 가장자리 높이를 0으로 — 산은 짧게, 강바닥은 넓힌 판 끝까지 천천히 올라 바깥 강줄기와 만난다 */
+      pos.setY(k, out > 0 ? (h < 0 ? h * (1 - smooth(M * 0.3, M, out)) : h * Math.max(0, 1 - out / 1.5)) - Math.min(0.01, out * 0.01) : h);
     }
     geo.computeVertexNormals();
+
+    /* 물 — 땅과 같은 격자에 깊이를 실어 물가를 셰이더가 자른다. 판 밖에서는 수면이 들판 높이까지 오른다 */
+    const wgeo = geo.clone();
+    {
+      const wp = wgeo.attributes.position as THREE.BufferAttribute;
+      const dep = new Float32Array(wp.count);
+      for (let k = 0; k < wp.count; k++) {
+        const x = wp.getX(k), z = wp.getZ(k);
+        const cx = Math.min(fw, Math.max(0, x)), cz = Math.min(fh, Math.max(0, z));
+        const ox = Math.abs(x - cx), oz = Math.abs(z - cz);
+        dep[k] = WATER - this.heightAt(cx, cz) - Math.min(ox, oz) * 0.3;
+        wp.setY(k, WATER + (0.015 - WATER) * smooth(M * 0.3, M, Math.hypot(ox, oz)));
+        (wgeo.attributes.normal as THREE.BufferAttribute).setXYZ(k, 0, 1, 0);
+      }
+      wgeo.setAttribute('aDepth', new THREE.BufferAttribute(dep, 1));
+    }
     const board = paintGround(bs, month);
     let cv: HTMLCanvasElement | null = null;
     if (board) {
@@ -298,65 +374,34 @@ export class BattleScene {
       };
       fade(0, 0, e, 0, 0, 0, e, BH); fade(BW, 0, BW - e, 0, BW - e, 0, e, BH);
       fade(0, 0, 0, e, 0, 0, BW, e); fade(0, BH, 0, BH - e, 0, BH - e, BW, e);
-      /* 넓힌 바닥 그림(최대 2048px) — 바깥은 들판 빛깔에 얼룩 */
+      /* 넓힌 바닥 그림(최대 2048px) — 바깥은 들판 빛깔. 얼룩은 셰이더가 안팎에 똑같이 입힌다 */
       const k = Math.min(1, 2048 / Math.max(BW * gw / fw, BH * gh / fh));
       cv = document.createElement('canvas');
       cv.width = Math.round(BW * gw / fw * k); cv.height = Math.round(BH * gh / fh * k);
       const x = cv.getContext('2d')!;
       x.fillStyle = gc;
       x.fillRect(0, 0, cv.width, cv.height);
-      const rnd = mulberry(bs.W * 7 + bs.H);
-      for (let i = 0; i < 700; i++) {
-        x.fillStyle = rnd() < 0.5 ? 'rgba(0,0,0,0.05)' : 'rgba(255,255,220,0.05)';
-        const r = 6 + rnd() * 26;
-        x.beginPath();
-        x.ellipse(rnd() * cv.width, rnd() * cv.height, r, r * 0.7, rnd() * 3, 0, Math.PI * 2);
-        x.fill();
-      }
       const ox = (cv.width - BW * k) / 2, oz = (cv.height - BH * k) / 2;
       x.drawImage(board, ox, oz, BW * k, BH * k);
     }
+    const season = seasonOf(month);
     const mat = new THREE.MeshStandardMaterial({ map: cv ? tex(cv) : null, roughness: 0.95, metalness: 0 });
+    if (!this.low) this.surface.ground(mat, { rock: true, bank: new THREE.Color(season === 'winter' ? '#a9a593' : '#8f7f55') });
     this.ground = new THREE.Mesh(geo, mat);
     this.ground.receiveShadow = true;
     this.terrain.add(this.ground);
-    /* 넓힌 바닥에도 풀포기 */
-    {
-      const rnd = mulberry(bs.W * 13 + bs.H * 3);
-      const list: THREE.Matrix4[] = [];
-      const x0 = fw / 2 - gw / 2, z0 = fh / 2 - gh / 2;
-      for (let i = 0; i < 2200; i++) {
-        const x = x0 + rnd() * gw, z = z0 + rnd() * gh;
-        if (x > -0.3 && x < fw + 0.3 && z > -0.3 && z < fh + 0.3) continue;
-        const sc = 0.7 + rnd() * 0.9;
-        list.push(new THREE.Matrix4().compose(new THREE.Vector3(x, 0, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * 6), new THREE.Vector3(sc, sc * (0.8 + rnd() * 0.6), sc)));
-      }
-      const se = seasonOf(month);
-      const base = new THREE.Color(se === 'winter' ? '#c8cec6' : se === 'autumn' ? '#a68a3e' : '#6f8f3a');
-      const im = new THREE.InstancedMesh(tuftGeometry(), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true }), list.length);
-      list.forEach((m, k) => { im.setMatrixAt(k, m); im.setColorAt(k, base.clone().multiplyScalar(0.8 + rnd() * 0.45)); });
-      this.terrain.add(im);
-    }
 
     /* 판 바깥 세상(처음 한 번) */
-    if (!this.env) this.env = buildEnv(this.scene, fw / 2, fh / 2, gw, gh);
+    this.water.mat.userData.shared = true;
+    this.margin.set(mx * (fw / segX), mz * (fh / segZ));
+    if (!this.env) this.env = buildEnv(this.scene, this.surface, this.water.mat, fw / 2, fh / 2, gw, gh, this.mouths(fw, fh), this.lite, !this.low);
 
-    /* 물 */
-    const wc = document.createElement('canvas');
-    wc.width = wc.height = 128;
-    const wx = wc.getContext('2d')!;
-    wx.fillStyle = '#3d7b96';
-    wx.fillRect(0, 0, 128, 128);
-    wx.strokeStyle = 'rgba(210,235,240,0.35)';
-    wx.lineWidth = 2;
-    for (let i = 0; i < 9; i++) { wx.beginPath(); const y = i * 15 + 6; wx.moveTo(0, y); for (let x = 0; x <= 128; x += 16) wx.quadraticCurveTo(x + 8, y - 4, x + 16, y); wx.stroke(); }
-    this.waterTex = tex(wc);
-    this.waterTex.wrapS = this.waterTex.wrapT = THREE.RepeatWrapping;
-    this.waterTex.repeat.set(fw / 3, fh / 3);
-    this.water = new THREE.Mesh(new THREE.PlaneGeometry(fw, fh), new THREE.MeshStandardMaterial({ map: this.waterTex, transparent: true, opacity: 0.82, roughness: 0.25, metalness: 0.1 }));
-    this.water.rotation.x = -Math.PI / 2;
-    this.water.position.set(fw / 2, -0.16, fh / 2);
-    this.terrain.add(this.water);
+    if (bs.tiles.some((t) => WATERY.has(t.t))) {
+      const w = new THREE.Mesh(cullDry(wgeo), this.water.mat);
+      w.receiveShadow = true;
+      w.renderOrder = 1;
+      this.terrain.add(w);
+    } else wgeo.dispose();
 
     this.buildProps(bs, month);
 
@@ -404,13 +449,43 @@ export class BattleScene {
     }
   }
 
+  /** 판 가장자리에서 밖으로 나가는 강 — 가장자리를 훑어 물에 잠긴 구간의 단면을 모은다 */
+  private mouths(fw: number, fh: number): RiverMouth[] {
+    const out: RiverMouth[] = [];
+    const sides: { len: number; at: (s: number) => [number, number]; dir: [number, number] }[] = [
+      { len: fw, at: (s) => [s, 0], dir: [0, -1] }, { len: fw, at: (s) => [s, fh], dir: [0, 1] },
+      { len: fh, at: (s) => [0, s], dir: [-1, 0] }, { len: fh, at: (s) => [fw, s], dir: [1, 0] },
+    ];
+    for (const sd of sides) {
+      const n = Math.ceil(sd.len / 0.2);
+      let run: { x: number; z: number; depth: number }[] = [], wet = false;
+      const close = () => { if (wet && run.length > 4) out.push({ points: run, dir: sd.dir, bend: out.length % 2 ? 1 : -1 }); run = []; wet = false; };
+      for (let i = 0; i <= n; i++) {
+        const [x, z] = sd.at((i / n) * sd.len), depth = WATER - this.heightAt(x, z);
+        /* 물가 바깥 한 점씩도 넣어 셰이더가 물가를 자르게 한다 */
+        const p = { x: x + sd.dir[0] * this.margin.x, z: z + sd.dir[1] * this.margin.y, depth };
+        if (depth > 0) { run.push(p); wet = true; } else if (wet) { run.push(p); close(); run = [p]; } else run = [p];
+      }
+      close();
+    }
+    return out;
+  }
+
   setWeather(weather: string, month: number) {
     const season = seasonOf(month);
     const key = `${weather}:${season}`;
     if (key === this.lookKey || !this.env) return;
     this.lookKey = key;
     this.env.setLook(weather, season);
+    this.weather.set(weather, season);
     const winter = season === 'winter';
+    const u = this.water.uniforms;
+    u.uShallow.value.set(winter ? '#8fb0b4' : weather === '비' ? '#6f8a80' : '#6fa39a');
+    u.uDeep.value.set(winter ? '#38627a' : weather === '비' ? '#3b5a62' : '#245f78');
+    u.uSky.value.set(weather === '맑음' || weather === '강풍' ? (winter ? '#c3d5e2' : '#a9cbe2') : '#a9b3b6');
+    u.uChop.value = weather === '강풍' ? 0.75 : weather === '비' ? 0.7 : 0.5;
+    this.surface.wind.value = weather === '강풍' ? 2.6 : weather === '비' ? 1.6 : 1;
+    this.surface.cloud.value = weather === '맑음' ? 0.26 : weather === '강풍' ? 0.32 : 0;
     this.hemi.color.set(weather === '비' ? '#c9d2d8' : winter ? '#eef3f6' : '#e4f1ff');
     this.sun.intensity = weather === '맑음' ? 2.6 : weather === '강풍' ? 2.3 : 1.2;
     this.sun.color.set(season === 'autumn' && weather === '맑음' ? '#ffe2b8' : '#fff0d4');
@@ -419,27 +494,24 @@ export class BattleScene {
 
   private buildProps(bs: BattleState, month: number) {
     const winter = month >= 10;
-    const autumn = month >= 7 && month <= 9;
     const rnd = mulberry(bs.W * 131 + bs.H * 7 + bs.tiles.length);
     const g = this.terrain;
-    const add = (m: THREE.Object3D) => { m.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } }); g.add(m); };
+    /* 성·집·다리는 한데 모아 재질마다 합친다 */
+    const fixed = new THREE.Group();
+    const add = (m: THREE.Object3D) => { fixed.add(m); };
     const M = (color: string, rough = 0.85) => new THREE.MeshStandardMaterial({ color, roughness: rough, flatShading: true });
-    const mats = {
-      leaf: M(winter ? '#9aa79a' : autumn ? '#b0662c' : '#3f6327'),
-      leaf2: M(winter ? '#e9ece6' : autumn ? '#c99634' : '#56792f'),
-      trunk: M('#4a3220'),
-      rock: M('#8d8068'), rock2: M('#6d634f'), snow: M('#f3f2ee', 0.6),
-      wall: M(winter ? '#cfcac0' : '#a99d80'), wallTop: M(winter ? '#e6e3dc' : '#c1b597'),
-      roofRed: M(winter ? '#e2e2de' : '#8f2a1e'), roofGray: M(winter ? '#e2e2de' : '#3f4a4c'), roofGold: M(winter ? '#e9e7df' : '#c9a13e', 0.5),
-      wood: M('#7a4a26'), door: M('#3a2210'), plaster: M('#e2d3ac'), earth: M('#8f7c52'), plank: M('#8a6239'),
-    };
+    const mats = { wood: M('#7a4a26'), earth: M('#8f7c52'), plank: M('#8a6239') };
     /* 성·집은 벽돌·기와·회벽 무늬 재질 */
-    const bm = buildMats(seasonOf(month));
+    const season = seasonOf(month);
+    const bm = buildMats(season);
 
     /* 숲 — 나무 인스턴스 */
-    const trees: THREE.Matrix4[] = [], trees2: THREE.Matrix4[] = [];
+    const trees: THREE.Matrix4[] = [], trees2: THREE.Matrix4[] = [], pines: THREE.Matrix4[] = [], stones: THREE.Matrix4[] = [];
     const peaks: Peak[] = [];
     const tufts: THREE.Matrix4[] = [];
+    const up = new THREE.Vector3(0, 1, 0);
+    const set = (x: number, z: number, sx: number, sy = sx, y = this.heightAt(x, z)) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(up, rnd() * 6), new THREE.Vector3(sx, sy, sx));
+    const stone = (x: number, z: number, s: number) => new THREE.Matrix4().compose(new THREE.Vector3(x, this.heightAt(x, z) + s * 0.02, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rnd() * 3, rnd() * 6, rnd() * 3)), new THREE.Vector3(s, s * (0.6 + rnd() * 0.4), s));
     const houses: [THREE.Vector3, number, number][] = [];
     bs.tiles.forEach((t, i) => {
       const q = i % bs.W, r = Math.floor(i / bs.W);
@@ -448,9 +520,8 @@ export class BattleScene {
         for (let k = 0; k < 9; k++) {
           const a = (k / 9) * Math.PI * 2 + rnd() * 0.6, d = k === 8 ? 0 : 0.35 + rnd() * 0.45;
           const x = c.x + Math.cos(a) * d, z = c.z + Math.sin(a) * d * 0.9;
-          const s = 0.75 + rnd() * 0.45;
-          const m = new THREE.Matrix4().compose(new THREE.Vector3(x, this.heightAt(x, z), z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * 6), new THREE.Vector3(s, s * (0.9 + rnd() * 0.4), s));
-          (rnd() < 0.5 ? trees : trees2).push(m);
+          const s = 0.95 + rnd() * 0.5, kind = rnd();
+          (kind < 0.4 ? trees : kind < 0.72 ? trees2 : pines).push(set(x, z, s, s * (0.9 + rnd() * 0.35)));
         }
       } else if (t.t === 'mountain' || t.t === 'peak' || t.t === 'pass') {
         /* 큰 봉우리 하나와 곁가지 둘 — 겹쳐서 능선처럼 */
@@ -461,14 +532,25 @@ export class BattleScene {
           const big = k === 0 ? 1 : 0.62 + rnd() * 0.2;
           const hgt = (t.t === 'peak' ? 1.75 : 1.05) * (0.85 + rnd() * 0.3) * big;
           const w = (0.62 + rnd() * 0.25) * (k === 0 ? 1 : 0.8);
-          peaks.push({ x, y: this.heightAt(x, z) - 0.08, z, w, h: hgt, snow: t.t === 'peak' || winter });
+          peaks.push({ x, y: this.heightAt(x, z) - 0.12, z, w, h: hgt, snow: t.t === 'peak' || winter });
+        }
+        /* 산자락 솔숲 */
+        for (let k = 0; k < 3; k++) {
+          const a = rnd() * Math.PI * 2, x = c.x + Math.cos(a) * 0.92, z = c.z + Math.sin(a) * 0.85, s = 0.6 + rnd() * 0.35;
+          if (t.t !== 'pass' && this.heightAt(x, z) > 0) pines.push(set(x, z, s));
         }
       } else if (t.t === 'plain' || t.t === 'hill' || t.t === 'marsh') {
-        for (let k = 0; k < 16; k++) {
-          const x = c.x + (rnd() - 0.5) * 1.6, z = c.z + (rnd() - 0.5) * 1.5;
-          const s = 0.7 + rnd() * 0.9;
-          tufts.push(new THREE.Matrix4().compose(new THREE.Vector3(x, this.heightAt(x, z), z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * 6), new THREE.Vector3(s, s * (0.8 + rnd() * 0.6), s)));
+        const reed = t.t === 'marsh';
+        for (let k = 0; k < (this.lite ? 20 : 42); k++) {
+          const x = c.x + (rnd() - 0.5) * 1.75, z = c.z + (rnd() - 0.5) * 1.6;
+          if (this.heightAt(x, z) < WATER + 0.12 - (reed ? 0.1 : 0)) continue;
+          const s = 0.75 + rnd() * 0.85;
+          tufts.push(set(x, z, s, s * (0.8 + rnd() * 0.6) * (reed ? 2.1 : 1)));
         }
+        if (rnd() < 0.35) stones.push(stone(c.x + (rnd() - 0.5) * 1.5, c.z + (rnd() - 0.5) * 1.4, 0.5 + rnd() * 0.9));
+      } else if (t.t === 'ford') {
+        /* 여울 — 물 위로 드러난 돌 */
+        for (let k = 0; k < 9; k++) stones.push(stone(c.x + (rnd() - 0.5) * 1.6, c.z + (rnd() - 0.5) * 1.5, 0.8 + rnd() * 1.1));
       }
       if (t.t === 'village') {
         for (let k = 0; k < 3; k++) houses.push([new THREE.Vector3(c.x + (rnd() - 0.5) * 1.1, 0, c.z + (rnd() - 0.5) * 1), rnd() * 6, 0.9 + rnd() * 0.25]);
@@ -476,28 +558,38 @@ export class BattleScene {
         for (let k = 0; k < 2; k++) houses.push([new THREE.Vector3(c.x + (rnd() - 0.5) * 1, 0, c.z + (rnd() - 0.5) * 0.9), rnd() < 0.5 ? 0 : Math.PI / 2, 0.75 + rnd() * 0.2]);
       }
     });
-    const inst = (geo: THREE.BufferGeometry, mat: THREE.Material, list: THREE.Matrix4[]) => {
-      if (!list.length) return;
-      const im = new THREE.InstancedMesh(geo, mat, list.length);
-      list.forEach((m, k) => im.setMatrixAt(k, m));
-      im.castShadow = true; im.receiveShadow = true;
-      g.add(im);
-    };
-    const crown = new THREE.ConeGeometry(0.3, 0.75, 7); crown.translate(0, 0.62, 0);
-    const crownR = new THREE.IcosahedronGeometry(0.3, 0); crownR.translate(0, 0.5, 0);
-    const trunk = new THREE.CylinderGeometry(0.04, 0.06, 0.3, 5); trunk.translate(0, 0.15, 0);
-    inst(crown, mats.leaf, trees);
-    inst(crownR, mats.leaf2, trees2);
-    inst(trunk, mats.trunk, [...trees, ...trees2]);
-    const mm = massif(peaks, seasonOf(month));
-    if (mm) g.add(mm);
-    /* 풀포기 — 철 따라 빛깔, 포기마다 조금씩 다르게 */
-    if (tufts.length) {
-      const im = new THREE.InstancedMesh(tuftGeometry(), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, flatShading: true }), tufts.length);
-      const base = new THREE.Color(winter ? '#c8cec6' : autumn ? '#a68a3e' : '#6f8f3a');
-      tufts.forEach((m, k) => { im.setMatrixAt(k, m); im.setColorAt(k, base.clone().multiplyScalar(0.8 + rnd() * 0.45)); });
-      g.add(im);
+    /* 넓힌 판(판과 바깥 들판 사이)에도 풀을 잇는다 — 물가는 비운다 */
+    const fw = (bs.W * HEX_W + HEX_W / 2) * S, fh = (bs.H * 1.5 + 0.5) * HEX_R * S;
+    for (let i = 0; i < (this.lite ? 1800 : 4200); i++) {
+      const x = -MARGIN + rnd() * (fw + MARGIN * 2), z = -MARGIN + rnd() * (fh + MARGIN * 2);
+      const cx = Math.min(fw, Math.max(0, x)), cz = Math.min(fh, Math.max(0, z));
+      if ((x === cx && z === cz) || this.heightAt(cx, cz) < WATER + 0.12) continue;
+      const s = 0.75 + rnd() * 0.85;
+      tufts.push(set(x, z, s, s, 0));
     }
+    const sf = this.surface;
+    const tint = new THREE.Color();
+    const inst = (geo: THREE.BufferGeometry, mat: THREE.Material, list: THREE.Matrix4[], shadow = true, vary = 0.35) => {
+      if (!list.length) { geo.dispose(); mat.dispose(); return null; }
+      const im = new THREE.InstancedMesh(geo, mat, list.length);
+      list.forEach((m, k) => { im.setMatrixAt(k, m); if (vary) im.setColorAt(k, tint.setScalar(1 - vary / 2 + rnd() * vary)); });
+      im.castShadow = shadow; im.receiveShadow = true;
+      g.add(im);
+      return im;
+    };
+    const leaf = (color: string, power: number) => sf.sway(new THREE.MeshStandardMaterial({ color, vertexColors: true, flatShading: true, roughness: 0.9 }), power);
+    inst(broadCrown(this.lite ? 'mid' : 'near'), leaf(LEAVES[season][0], 0.022), trees);
+    inst(broadCrown(this.lite ? 'mid' : 'near'), leaf(LEAVES[season][1], 0.022), trees2);
+    inst(pineCrown(), leaf(PINE[season], 0.014), pines);
+    inst(trunkGeometry(), M('#4a3220'), [...trees, ...trees2, ...pines]);
+    inst(new THREE.DodecahedronGeometry(0.085, 0), M(winter ? '#a9a79f' : '#8b8371'), stones);
+    const mm = massif(peaks, season);
+    if (mm) g.add(mm);
+    /* 풀포기 — 포기마다 조금씩 다르게. 봄에는 들꽃을 섞는다 */
+    const blade = (o: THREE.MeshStandardMaterialParameters) => sf.sway(new THREE.MeshStandardMaterial({ roughness: 1, side: THREE.DoubleSide, ...o }), 0.12, true);
+    if (season === 'spring') for (const [k, c] of ['#fff6e0', '#f2d15a', '#e79ab0'].entries()) inst(flowerGeometry(), blade({ color: c }), tufts.filter((_, i) => i % 21 === k * 5), false, 0);
+    const grass = inst(grassGeometry(), blade({ color: GRASS[season], vertexColors: true }), tufts, false, 0.45);
+    if (grass) { grass.userData.extra = true; grass.visible = !this.low; }
 
     houses.forEach(([p, rot, sc], k) => {
       const h = house(bm, k % 3 === 0);
@@ -541,6 +633,12 @@ export class BattleScene {
         m.position.set(c.x, -0.08, c.z);
         m.rotation.y = -ang;
         add(m);
+        /* 다릿발 */
+        for (const [l, w] of [[-0.6, -0.2], [-0.6, 0.2], [0.6, -0.2], [0.6, 0.2]] as const) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.04, 0.6, 5), mats.wood);
+          leg.position.set(c.x + Math.cos(ang) * l - Math.sin(ang) * w, -0.36, c.z + Math.sin(ang) * l + Math.cos(ang) * w);
+          add(leg);
+        }
         for (const sd of [-1, 1]) {
           const rail = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.1, 0.04), mats.wood);
           rail.position.set(c.x - Math.sin(ang) * 0.27 * sd, 0.0, c.z + Math.cos(ang) * 0.27 * sd);
@@ -549,6 +647,7 @@ export class BattleScene {
         }
       }
     });
+    for (const m of mergeStatic(fixed)) { m.castShadow = true; m.receiveShadow = true; g.add(m); }
   }
 
   /* ───────── 부대 ───────── */
@@ -616,6 +715,7 @@ export class BattleScene {
       /* 무너진 부대는 가라앉으며 사라진다 */
       const g = v.g;
       const y0 = g.position.y;
+      this.puffs.emit(this.inWater(v.at) ? 'splash' : 'dust', v.at, 26, 0.8, 1.3);
       this.anims.push({ t0: now, dur: 0.7, step: (k) => { g.position.y = y0 - k * 0.8; g.rotation.z = k * 0.5; g.scale.setScalar(1 - k * 0.6); }, done: () => { this.scene.remove(g); disposeDeep(g); } });
     }
   }
@@ -636,7 +736,7 @@ export class BattleScene {
     /* 바닥 진영 테(공격 붉음·수비 푸름) — 땅을 덮지 않게 얇은 고리로 */
     const disc = new THREE.Mesh(new THREE.RingGeometry(0.8, 0.9, 40), new THREE.MeshBasicMaterial({ color: u.side === 0 ? '#ff5a3c' : '#3f86ff', transparent: true, opacity: 0.75, depthWrite: false }));
     disc.rotation.x = -Math.PI / 2;
-    disc.position.y = 0.04;
+    disc.position.y = 0.08;
     disc.renderOrder = 1;
     g.add(disc);
     const ring = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.05, 6, 32), new THREE.MeshBasicMaterial({ color: '#ffe28a', transparent: true, opacity: 0 }));
@@ -684,32 +784,35 @@ export class BattleScene {
     g.add(flag);
 
     const bar = new THREE.Sprite(new THREE.SpriteMaterial({ depthTest: false, transparent: true }));
-    bar.scale.set(1.3, 0.22, 1);
+    bar.scale.set(1.2, 0.2125, 1);
     bar.position.set(0, 2.15, 0);
     bar.renderOrder = 9;
     g.add(bar);
 
-    return { g, body, face: 0, flag, bar, barKey: '', ring, key: '', at: new THREE.Vector3(), from: new THREE.Vector3(), t0: -10, lungeTo: null, lungeT0: -10 };
+    return { g, body, face: 0, flag, bar, barKey: '', ring, key: '', at: new THREE.Vector3(), from: new THREE.Vector3(), t0: -10, lungeTo: null, lungeT0: -10, troops: model.troops, base: model.base, stir: false, dust: 0, hit: false };
   }
 
   /* ───────── 칸 표시 ───────── */
 
   setOverlays(list: Overlay[]) {
     for (const c of [...this.overlays.children]) { this.overlays.remove(c); disposeDeep(c); }
-    const hexG = new THREE.CircleGeometry(0.9, 6);
-    hexG.rotateX(-Math.PI / 2);
-    hexG.rotateY(Math.PI / 6);
-    const ringG = new THREE.RingGeometry(0.78, 0.95, 6);
-    ringG.rotateX(-Math.PI / 2);
-    ringG.rotateY(Math.PI / 6);
+    /* 같은 빛깔·종류끼리 한 덩어리로 — 땅 굴곡을 따라 덮는다 */
+    const by = new Map<string, Overlay[]>();
+    for (const o of list) {
+      const color = o.color ?? (o.kind === 'reach' ? '#7fe69a' : o.kind === 'target' ? '#ff5a45' : '#c88bff');
+      const k = `${o.kind === 'reach' ? 0 : 1}${color}`;
+      const g = by.get(k);
+      if (g) g.push(o); else by.set(k, [o]);
+    }
+    for (const [k, group] of by) {
+      const fill = k[0] === '0';
+      const m = new THREE.Mesh(this.drape(group, fill), new THREE.MeshBasicMaterial({ color: k.slice(1), vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false }));
+      m.renderOrder = 2;
+      m.userData.pulse = !fill;
+      this.overlays.add(m);
+    }
     for (const o of list) {
       const p = this.world(o.q, o.r);
-      const color = o.color ?? (o.kind === 'reach' ? '#7fe69a' : o.kind === 'target' ? '#ff5a45' : '#c88bff');
-      const m = new THREE.Mesh(o.kind === 'reach' ? hexG : ringG, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: o.kind === 'reach' ? 0.32 : 0.9, depthWrite: false }));
-      m.position.set(p.x, p.y + 0.06, p.z);
-      m.renderOrder = 2;
-      m.userData.pulse = o.kind !== 'reach';
-      this.overlays.add(m);
       if (o.label) {
         const sp = textSprite(o.label, '#ffffff', 40);
         sp.position.set(p.x, p.y + 1.1, p.z);
@@ -718,26 +821,59 @@ export class BattleScene {
     }
   }
 
+  /** 칸 덮개 모양 — 땅 높이를 따라 굽고, 안쪽은 옅게 테두리는 짙게(정점 알파) */
+  private drape(list: Overlay[], fill: boolean): THREE.BufferGeometry {
+    const pos: number[] = [], col: number[] = [], idx: number[] = [];
+    const rings: [number, number][] = fill ? [[0, 0.1], [0.45, 0.14], [0.8, 0.26], [0.88, 0.85], [0.93, 0.85], [0.95, 0]] : [[0, 0.12], [0.5, 0.16], [0.74, 0.3], [0.8, 1], [0.92, 1], [0.95, 0]];
+    const E = 24;
+    for (const o of list) {
+      const c = this.world(o.q, o.r), v0 = pos.length / 3;
+      for (const [rad, al] of rings) for (let e = 0; e < E; e++) {
+        /* 육각 테를 네 토막씩 */
+        const side = Math.floor(e / 4), f = (e % 4) / 4, a = (Math.PI / 3) * side - Math.PI / 6, b = a + Math.PI / 3;
+        const x = c.x + rad * (Math.cos(a) * (1 - f) + Math.cos(b) * f), z = c.z + rad * (Math.sin(a) * (1 - f) + Math.sin(b) * f);
+        pos.push(x, Math.max(this.heightAt(x, z), WATER, c.y - 0.12) + 0.05, z);
+        col.push(1, 1, 1, al);
+      }
+      for (let r = 0; r + 1 < rings.length; r++) for (let e = 0; e < E; e++) {
+        const a = v0 + r * E + e, b = v0 + r * E + ((e + 1) % E), d = a + E, g = b + E;
+        idx.push(a, b, d, b, g, d);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+    geo.setIndex(idx);
+    return geo;
+  }
+
+  private inWater(p: THREE.Vector3) { return this.heightAt(p.x, p.z) < WATER - 0.02 && p.y < WATER + 0.06; }
+
   setHazards(bs: BattleState) {
     const key = bs.tiles.map((t) => `${t.fire > 0 ? 1 : 0}${t.flood > 0 ? 1 : 0}`).join('');
     if (this.fires.userData.key === key) return;
     this.fires.userData.key = key;
     for (const c of [...this.fires.children]) { this.fires.remove(c); disposeDeep(c); }
+    this.burning = [];
     bs.tiles.forEach((t, i) => {
       const q = i % bs.W, r = Math.floor(i / bs.W);
       const p = this.world(q, r);
       if (t.fire > 0) {
-        for (let k = 0; k < 4; k++) {
-          const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.flameTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
-          sp.position.set(p.x + (k % 2 ? 0.35 : -0.35), p.y + 0.5, p.z + (k > 1 ? 0.3 : -0.3));
-          sp.scale.set(0.8, 1.2, 1);
-          sp.userData.flame = Math.random() * 6;
+        this.burning.push(p);
+        /* 불길 — 크고 작은 불꽃을 흩어 세우고 바닥에 불빛을 깐다(점광원은 재질을 모두 다시 만들게 해 쓰지 않는다) */
+        for (let k = 0; k < 8; k++) {
+          const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.flameTex, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false }));
+          const a = k * 2.4, d = k === 0 ? 0 : 0.3 + (k % 3) * 0.17, sc = 0.55 + ((k * 7) % 5) * 0.13;
+          sp.position.set(p.x + Math.cos(a) * d, p.y + sc * 0.55, p.z + Math.sin(a) * d);
+          sp.userData.flame = k * 1.7 + i;
+          sp.userData.sc = sc;
           this.fires.add(sp);
         }
-        const light = new THREE.PointLight('#ff8a3a', 3, 4);
-        light.position.set(p.x, p.y + 1, p.z);
-        light.userData.flame = Math.random() * 6;
-        this.fires.add(light);
+        const glow = new THREE.Mesh(new THREE.CircleGeometry(1.7, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: this.glowTex, color: '#ff8a3a', blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, depthTest: false, fog: false }));
+        glow.position.set(p.x, p.y + 0.06, p.z);
+        glow.renderOrder = 1;
+        glow.userData.glow = i;
+        this.fires.add(glow);
       }
       if (t.flood > 0) {
         const m = new THREE.Mesh(new THREE.CircleGeometry(1.0, 6).rotateX(-Math.PI / 2).rotateY(Math.PI / 6), new THREE.MeshStandardMaterial({ color: '#4c8fb8', transparent: true, opacity: 0.7, roughness: 0.2 }));
@@ -802,12 +938,15 @@ export class BattleScene {
               mesh.position.set(x, y, z);
               mesh.lookAt(nx, ny, nz);
             },
-            done: () => { this.fxg.remove(mesh); disposeDeep(mesh); },
+            done: () => {
+              this.fxg.remove(mesh); disposeDeep(mesh);
+              if (f.stone) { this.puffs.emit('stone', B, 10, 0.2); this.puffs.emit('dust', B, 8, 0.4, 1.4); } else if (k % 3 === 0) this.puffs.emit(f.fire ? 'ember' : 'dust', B, 2, 0.15, 0.7);
+            },
           });
         }
       } else if (f.type === 'lunge') {
         const v = this.units.get(f.uid);
-        if (v) { v.lungeTo = this.world(f.to[0], f.to[1]); v.lungeT0 = now; }
+        if (v) { v.lungeTo = this.world(f.to[0], f.to[1]); v.lungeT0 = now; v.hit = false; }
       } else if (f.type === 'shake') {
         this.shakeT = now;
       }
@@ -873,9 +1012,10 @@ export class BattleScene {
     this.camera.updateProjectionMatrix();
   }
 
-  /** 낮은 화질로 — 화소 배율 1, 그림자 끔 */
+  /** 낮은 화질로 — 화소 배율 1, 그림자·풀 끔 */
   private degrade() {
     this.low = true;
+    this.scene.traverse((o) => { if (o.userData.extra) o.visible = false; });
     this.renderer.setPixelRatio(1);
     if (this.renderer.shadowMap.enabled) {
       this.renderer.shadowMap.enabled = false;
@@ -893,8 +1033,13 @@ export class BattleScene {
     if (this.ready) this.watch.tick(performance.now());
     this.clock.update();
     const t = this.clock.getElapsed();
+    const dt = Math.min(0.1, Math.max(0, t - this.lastT));
+    this.lastT = t;
     if (t >= this.cineUntil) this.controls.update();
+    this.surface.time.value = t;
     this.env?.update(t);
+    this.weather.update(t, this.controls.target, this.renderer.domElement.height);
+    this.puffs.update(dt, this.renderer.domElement.height);
     /* 지명은 가까이 갈수록 작게(근접 시점에서 화면을 가리지 않게) */
     const camD = this.camera.position.distanceTo(this.controls.target);
     const ls = Math.max(0.3, Math.min(1, camD / 20));
@@ -912,6 +1057,32 @@ export class BattleScene {
         const lk = (t - v.lungeT0) / 0.32;
         if (lk >= 1) v.lungeTo = null;
         else p.lerp(v.lungeTo, Math.sin(lk * Math.PI) * 0.38);
+        /* 맞부딪는 순간 불꽃과 흙먼지 */
+        if (v.lungeTo && lk > 0.45 && !v.hit) {
+          v.hit = true;
+          const c = v.at.clone().lerp(v.lungeTo, 0.6).setY(Math.max(v.at.y, v.lungeTo.y) + 0.35);
+          this.puffs.emit('spark', c, 14, 0.35);
+          this.puffs.emit('dust', c.setY(c.y - 0.3), 10, 0.5, 1.3);
+        }
+      }
+      const going = k < 1 && v.from.distanceToSquared(v.at) > 0.01;
+      if (going && (v.dust += dt) > 0.035) {
+        v.dust = 0;
+        const foot = p.clone().setY(this.standAt(p.x, p.z) + 0.05);
+        this.puffs.emit(this.inWater(foot) ? 'splash' : 'dust', foot, 3, 0.55);
+      }
+      /* 병사들이 저마다 다른 박자로 들썩인다. 멈추면 제자리로 */
+      if (going || v.lungeTo || v.stir) {
+        const on = going || !!v.lungeTo;
+        v.troops.forEach((im, a) => {
+          v.base[a].forEach((m, i) => {
+            STEP.copy(m);
+            if (on) STEP.elements[13] += Math.abs(Math.sin(t * 13 + i * 1.9)) * 0.045;
+            im.setMatrixAt(i, STEP);
+          });
+          im.instanceMatrix.needsUpdate = true;
+        });
+        v.stir = on;
       }
       v.g.position.copy(p);
       /* 깃발 펄럭임 */
@@ -923,6 +1094,9 @@ export class BattleScene {
       }
       pos.needsUpdate = true;
       v.body.position.y = Math.abs(Math.sin(t * 2 + v.g.id)) * 0.015;
+      /* 병력 띠는 다가가도 화면을 덮지 않게 */
+      const bs = Math.max(0.42, Math.min(1.25, this.camera.position.distanceTo(v.g.position) / 15));
+      v.bar.scale.set(1.2 * bs, 0.2125 * bs, 1);
       /* 적 쪽으로 천천히 돌아선다 */
       let dr = v.face - v.body.rotation.y;
       dr = Math.atan2(Math.sin(dr), Math.cos(dr));
@@ -931,13 +1105,16 @@ export class BattleScene {
     /* 불·물 */
     for (const c of this.fires.children) {
       if ((c as THREE.Sprite).isSprite) {
-        const f = c.userData.flame as number;
-        c.scale.set(0.75 + Math.sin(t * 9 + f) * 0.12, 1.15 + Math.sin(t * 7 + f * 2) * 0.22, 1);
-      } else if ((c as THREE.PointLight).isPointLight) {
-        (c as THREE.PointLight).intensity = 2.5 + Math.sin(t * 11 + c.userData.flame) * 0.8;
+        const f = c.userData.flame as number, sc = c.userData.sc as number;
+        c.scale.set(sc * (0.8 + Math.sin(t * 9 + f) * 0.14), sc * (1.5 + Math.sin(t * 7 + f * 2) * 0.3), 1);
+      } else if (c.userData.glow !== undefined) {
+        ((c as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.5 + Math.sin(t * 11 + (c.userData.glow as number)) * 0.12;
       }
     }
-    if (this.waterTex) this.waterTex.offset.set(t * 0.02, t * 0.035);
+    for (const p of this.burning) {
+      if (Math.random() < dt * 4) this.puffs.emit('smoke', TMP.copy(p).setY(p.y + 0.7), 1, 0.45);
+      if (Math.random() < dt * 5) this.puffs.emit('ember', TMP.copy(p).setY(p.y + 0.3), 1, 0.5);
+    }
     for (const c of this.overlays.children) if (c.userData.pulse) ((c as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.6 + Math.sin(t * 6) * 0.3;
     /* 연출 */
     this.anims = this.anims.filter((a) => {
@@ -947,11 +1124,11 @@ export class BattleScene {
       if (k >= 1) { a.done?.(); return false; }
       return true;
     });
-    let shake = new THREE.Vector3();
+    const shake = SHAKE.set(0, 0, 0);
     if (this.shakeT >= 0) {
       const k = (t - this.shakeT) / 0.45;
       if (k >= 1) this.shakeT = -1;
-      else shake = new THREE.Vector3((Math.random() - 0.5) * 0.5 * (1 - k), (Math.random() - 0.5) * 0.3 * (1 - k), 0);
+      else shake.set((Math.random() - 0.5) * 0.5 * (1 - k), (Math.random() - 0.5) * 0.3 * (1 - k), 0);
     }
     this.camera.position.add(shake);
     this.renderer.render(this.scene, this.camera);
@@ -964,6 +1141,11 @@ export class BattleScene {
     this.ro.disconnect();
     this.controls.dispose();
     this.env?.dispose();
+    this.water.mat.dispose();
+    this.surface.dispose();
+    this.weather.dispose();
+    this.flameTex.dispose();
+    this.glowTex.dispose();
     disposeDeep(this.scene);
     disposeShared();
     this.renderer.dispose();
@@ -1012,26 +1194,4 @@ function blur(src: Float32Array, w: number, h: number, rx: number, passes: numbe
     }
   }
   return a;
-}
-
-function mulberry(seed: number) {
-  let s = seed | 0;
-  return () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), s | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-}
-
-function disposeDeep(o: THREE.Object3D) {
-  o.traverse((c) => {
-    const m = c as THREE.Mesh;
-    /* 여러 부대가 나눠 쓰는 모양·재질은 장면을 닫을 때 한꺼번에(disposeShared) */
-    if (m.geometry && !m.geometry.userData.shared) m.geometry.dispose();
-    if ((c as THREE.InstancedMesh).isInstancedMesh) (c as THREE.InstancedMesh).dispose();
-    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
-    const list = Array.isArray(mat) ? mat : mat ? [mat] : [];
-    for (const x of list) {
-      if (x.userData.shared) continue;
-      const mm = x as THREE.MeshStandardMaterial;
-      if (mm.map && !(mm.map as THREE.Texture & { shared?: boolean }).shared) mm.map.dispose();
-      x.dispose();
-    }
-  });
 }
