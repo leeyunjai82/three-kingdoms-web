@@ -473,7 +473,7 @@ export function boxUV(w: number, h: number, d: number, tile: number) {
 }
 
 /** 위로 갈수록 좁아지는 벽(흙벽은 비스듬히 쌓는다). both: 좌우도 좁힌다 */
-function taper(g: THREE.BufferGeometry, k: number, both: boolean) {
+export function taper(g: THREE.BufferGeometry, k: number, both: boolean) {
   const p = g.attributes.position;
   for (let i = 0; i < p.count; i++) if (p.getY(i) > 0) { p.setZ(i, p.getZ(i) * k); if (both) p.setX(i, p.getX(i) * k); }
   g.computeVertexNormals();
@@ -537,10 +537,10 @@ export function buildMats(season: string, sf: Surface | null = null, lite = fals
 }
 
 /**
- * 기와지붕 — 폭 w·깊이 d·높이 h. 용마루에서 처마로 오목하게 휘어 내리고 네 귀는 lift만큼 들린다.
+ * 기와지붕 — 폭 w·깊이 d·높이 h. 용마루에서 처마로 오목하게 휘어 내리고 네 귀는 lift만큼 들린다. U·V는 처마·비탈을 나누는 수.
  */
-export function eaveRoof(w: number, d: number, h: number, lift = h * 0.34) {
-  const hw = w / 2, hd = d / 2, rx = Math.max(0.02, hw - hd * 0.85), U = 8, V = 5;
+export function eaveRoof(w: number, d: number, h: number, lift = h * 0.34, U = 8, V = 5) {
+  const hw = w / 2, hd = d / 2, rx = Math.max(0.02, hw - hd * 0.85);
   const pos: number[] = [], uv: number[] = [], idx: number[] = [];
   /* 네 면 — [처마 반길이, 처마까지 거리, 용마루 반길이, 용마루까지 거리, 도는 각] */
   const run = Math.hypot(hd, h);
