@@ -68,7 +68,7 @@ export function paintField(f: Field, month: number): string {
   return url;
 }
 
-/** 3D 전장의 바닥 그림 — 숲·산·집·성벽은 3D로 따로 세우므로 땅·물·길만 칠한다 */
+/** 3D 전장의 바닥 그림 — 물·숲·산·집·성벽은 3D로 따로 세우므로 땅과 길만 칠한다(물 자리는 강바닥 흙빛) */
 export function paintGround(f: Field, month: number): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
   return draw(f, month, true);
@@ -99,9 +99,12 @@ function draw(f: Field, month: number, groundOnly: boolean): HTMLCanvasElement |
   g.fillRect(0, 0, w, h);
   each((_q, _r, t, cx, cy, rnd) => {
     let c = BASE[t.t];
-    if (winter && !WATERY.has(t.t)) c = mixHex(c, '#e8ece6', t.t === 'peak' || t.t === 'mountain' ? 0.5 : 0.3);
+    if (groundOnly && WATERY.has(t.t)) c = winter ? '#8d8a7c' : '#75704a';
+    else if (winter && !WATERY.has(t.t)) c = mixHex(c, '#e8ece6', t.t === 'peak' || t.t === 'mountain' ? 0.5 : groundOnly ? 0.62 : 0.3);
     else if (autumn && (t.t === 'plain' || t.t === 'village' || t.t === 'road')) c = mixHex(c, '#b08a3e', 0.35);
     else if (autumn && t.t === 'forest') c = mixHex(c, '#8a4a22', 0.3);
+    /* 3D는 볕을 따로 받으므로 흙·풀빛을 가라앉힌다 */
+    if (groundOnly && !WATERY.has(t.t)) c = mixHex(c, '#857a55', 0.28);
     g.fillStyle = mixHex(c, rnd() < 0.5 ? '#000000' : '#ffffff', rnd() * 0.07);
     hexPath(g, cx, cy, HEX_R * 1.08);
     g.fill();
@@ -131,7 +134,7 @@ function draw(f: Field, month: number, groundOnly: boolean): HTMLCanvasElement |
   waterLayer.width = cv.width; waterLayer.height = cv.height;
   const wl = waterLayer.getContext('2d')!;
   wl.scale(SCALE, SCALE);
-  each((_q, _r, t, cx, cy) => {
+  if (!groundOnly) each((_q, _r, t, cx, cy) => {
     if (!WATERY.has(t.t)) return;
     wl.fillStyle = t.t === 'ford' ? '#4f8ea6' : winter ? '#55819a' : '#2f6a86';
     hexPath(wl, cx, cy, HEX_R * 1.04);
@@ -141,7 +144,7 @@ function draw(f: Field, month: number, groundOnly: boolean): HTMLCanvasElement |
   ctx.filter = 'blur(2.2px)';
   ctx.drawImage(waterLayer, 0, 0, w, h);
   ctx.restore();
-  each((q, r, t, cx, cy, rnd) => {
+  if (!groundOnly) each((q, r, t, cx, cy, rnd) => {
     if (!WATERY.has(t.t)) return;
     ctx.strokeStyle = t.t === 'ford' ? 'rgba(220,240,245,0.4)' : 'rgba(170,215,230,0.35)';
     ctx.lineWidth = 1;

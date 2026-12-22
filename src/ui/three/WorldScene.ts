@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { CITIES, MAP_H, MAP_W, ROADS, project } from '../../data/cities';
 import { LAKES, REGION_LABELS, RIVERS } from '../../data/geo';
@@ -9,16 +10,21 @@ import { CELLS, EDGES, HEIGHT_URL, LAND_URL, PT, TERRAIN_URL, ZHOU_LABELS } from
 import { seasonOf } from '../labels';
 import { surname } from '../art/util';
 import { makeSky } from './battleEnv';
+import { eaveRoof } from './battleModels';
 import { FrameWatch, keepQuality, type SceneOpt } from './gpu';
+import { cullDry, disposeDeep, smooth } from './sceneUtil';
+import { Surface, noiseAt } from './surface';
 
 /**
  * 3D 천하 지도 — 실제 고도(SRTM·ETOPO1)로 솟은 땅 위에 바탕 그림과 세력권을 입히고,
- * 도시마다 성 모형·군기·이름판을, 이달 진군은 공중으로 휘는 화살로 띄운다.
+ * 지도 가장자리는 안개로 풀리고, 바다는 일렁인다. 도시마다 성 모형·군기·이름판을, 이달 진군은 공중으로 휘는 화살로 띄운다.
  */
 
 const SC = 0.1;                    // 2D 지도 좌표 → 3D 단위
 const VERT = 5.2;                  // 가장 높은 땅(5,200m)의 높이
 const FONT = '"Cheonha Serif", "Noto Serif KR", serif';
+/** 지도 가장자리가 안개로 풀리는 폭 */
+const MIST = 13;
 const TEX_K = 2;                   // 바탕 그림 해상도 배율
 
 const loadImg = (src: string) => new Promise<HTMLImageElement>((res, rej) => {
@@ -62,6 +68,13 @@ export class WorldScene {
   private season = '';
   private sky: ReturnType<typeof makeSky>;
   private beyond: THREE.Mesh;
+  private surface = new Surface();
+  private sea = this.surface.water({ scale: 0.55, alpha: 0.5 });
+  private seaMesh: THREE.Mesh | null = null;
+  /** 성 모형(크기 셋) — 모든 도시가 나눠 쓴다 */
+  private castles: THREE.BufferGeometry[] = [];
+  private castleMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
+  private shadows: boolean;
   private low: boolean;
   private loaded = false;
   private watch: FrameWatch;
@@ -70,12 +83,19 @@ export class WorldScene {
     this.el = el;
     this.low = !!opt.low;
     /* 느리면 한 번 화소 배율을 낮춰 보고, 그래도 느리면 바깥에 알린다 */
-    this.watch = new FrameWatch(() => { if (keepQuality()) return; if (!this.low) { this.low = true; this.renderer.setPixelRatio(1); this.watch.reset(); } else opt.onSlow?.(); });
+    this.watch = new FrameWatch(() => { if (keepQuality()) return; if (!this.low) { this.low = true; this.renderer.setPixelRatio(1); if (this.seaMesh) this.seaMesh.visible = false; this.watch.reset(); } else opt.onSlow?.(); });
     this.renderer = new THREE.WebGLRenderer({ antialias: !this.low, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(this.low ? 1 : Math.min(2, window.devicePixelRatio || 1));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.15;
+    /* 땅·성은 움직이지 않으므로 그림자는 바뀔 때만 한 번 굽는다 */
+    this.shadows = !this.low;
+    this.renderer.shadowMap.enabled = this.shadows;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.castleMat.userData.shared = true;
+    this.surface.cloud.value = 0.2;
     el.appendChild(this.renderer.domElement);
     this.renderer.domElement.className = 'sg-map3d-canvas';
 
@@ -88,11 +108,22 @@ export class WorldScene {
 
     this.hemi = new THREE.HemisphereLight('#f6eed8', '#3a3020', 1.25);
     this.sun = new THREE.DirectionalLight('#fff0d2', 2.1);
-    this.sun.position.set(-40, 60, 20);
-    this.scene.add(this.hemi, this.sun, this.marches, this.clouds);
+    const mx = MAP_W * SC / 2, mz = MAP_H * SC / 2;
+    this.sun.position.set(mx - 62, 62, mz + 26);
+    this.sun.target.position.set(mx, 0, mz);
+    if (this.shadows) {
+      const small = Math.min(window.innerWidth, window.innerHeight) < 700, c = this.sun.shadow.camera;
+      this.sun.castShadow = true;
+      this.sun.shadow.mapSize.setScalar(small ? 2048 : 4096);
+      this.sun.shadow.bias = -0.0008;
+      this.sun.shadow.normalBias = 0.12;
+      c.left = -mx * 1.15; c.right = mx * 1.15; c.top = mz * 1.15; c.bottom = -mz * 1.15; c.near = 1; c.far = 220;
+      c.updateProjectionMatrix();
+    }
+    this.scene.add(this.hemi, this.sun, this.sun.target, this.marches, this.clouds);
 
-    /* 지도 바깥 — 안개에 묻히는 먼 땅 */
-    this.beyond = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshStandardMaterial({ color: '#72785c', roughness: 1 }));
+    /* 지도 바깥 — 지평선까지 깔린 안개(지도 가장자리도 같은 빛깔로 풀린다) */
+    this.beyond = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), new THREE.MeshBasicMaterial({ color: '#d8e7ee', fog: false, toneMapped: false }));
     this.beyond.rotation.x = -Math.PI / 2;
     this.beyond.position.set(MAP_W * SC / 2, -0.52, MAP_H * SC / 2);
     this.scene.add(this.beyond);
@@ -155,20 +186,40 @@ export class WorldScene {
     geo.rotateX(-Math.PI / 2);
     geo.translate(MAP_W * SC / 2, 0, MAP_H * SC / 2);
     const pos = geo.attributes.position as THREE.BufferAttribute;
-    for (let k = 0; k < pos.count; k++) pos.setY(k, this.heightAt(pos.getX(k), pos.getZ(k)));
+    const mist = new Float32Array(pos.count), depth = new Float32Array(pos.count);
+    for (let k = 0; k < pos.count; k++) {
+      const x = pos.getX(k), z = pos.getZ(k), h = this.heightAt(x, z);
+      /* 가장자리까지 남은 거리로 안개를 — 모서리는 둥글게 */
+      const ex = Math.max(0, 1 - Math.min(x, MAP_W * SC - x) / MIST), ez = Math.max(0, 1 - Math.min(z, MAP_H * SC - z) / MIST);
+      /* 안개 끝이 자로 그은 듯하지 않게 흩뜨린다 */
+      const e = Math.min(1, Math.hypot(ex, ez) * (0.72 + noiseAt(x * 0.02, z * 0.02) * 0.7));
+      mist[k] = smooth(0.12, 0.92, e);
+      depth[k] = (-0.2 - h) * (1 - smooth(0.1, 0.6, e));
+      pos.setY(k, h * (1 - smooth(0.4, 1, e)) - 0.5 * smooth(0.4, 1, e));
+    }
+    geo.setAttribute('aMist', new THREE.BufferAttribute(mist, 1));
     geo.computeVertexNormals();
     this.mapCanvas = document.createElement('canvas');
     this.mapCanvas.width = MAP_W * TEX_K; this.mapCanvas.height = MAP_H * TEX_K;
     this.mapTex = tex(this.mapCanvas);
-    this.terrain = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: this.mapTex, roughness: 0.92 }));
+    const tm = new THREE.MeshStandardMaterial({ map: this.mapTex, roughness: 0.92 });
+    this.surface.ground(tm, { scale: 0.7, detail: this.low ? 0 : 0.35, mist: true });
+    this.terrain = new THREE.Mesh(geo, tm);
+    this.terrain.receiveShadow = this.terrain.castShadow = this.shadows;
     this.scene.add(this.terrain);
-    /* 판 옆면 */
-    const skirt = new THREE.Mesh(new THREE.BoxGeometry(MAP_W * SC + 1, 2, MAP_H * SC + 1), new THREE.MeshStandardMaterial({ color: '#3a2614', roughness: 0.8 }));
-    skirt.position.set(MAP_W * SC / 2, -1.55, MAP_H * SC / 2);
-    this.scene.add(skirt);
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(MAP_W * SC + 2.2, 0.5, MAP_H * SC + 2.2), new THREE.MeshStandardMaterial({ color: '#7a2a1c', roughness: 0.4, metalness: 0.2 }));
-    frame.position.set(MAP_W * SC / 2, -0.9, MAP_H * SC / 2);
-    this.scene.add(frame);
+    /* 바다 — 뭍은 셰이더가 잘라 낸다 */
+    if (!this.low) {
+      const sg = new THREE.PlaneGeometry(MAP_W * SC, MAP_H * SC, segX, segZ);
+      sg.rotateX(-Math.PI / 2);
+      sg.translate(MAP_W * SC / 2, -0.2, MAP_H * SC / 2);
+      sg.setAttribute('aDepth', new THREE.BufferAttribute(depth, 1));
+      const sea = new THREE.Mesh(cullDry(sg), this.sea.mat);
+      this.seaMesh = sea;
+      this.sea.uniforms.uShallow.value.set('#7fb0a8');
+      this.sea.uniforms.uDeep.value.set('#2d6780');
+      this.sea.uniforms.uChop.value = 0.55;
+      this.scene.add(sea);
+    }
     this.makeClouds();
   }
 
@@ -240,7 +291,7 @@ export class WorldScene {
     tx.globalAlpha = 1;
     tx.setTransform(1, 0, 0, 1, 0, 0);
     tx.globalCompositeOperation = 'destination-in';
-    tx.drawImage(this.landImg, 0, 0, W, H);
+    tx.drawImage(this.landMask(W, H), 0, 0);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'multiply';
     ctx.drawImage(terr, 0, 0);
@@ -300,6 +351,21 @@ export class WorldScene {
     this.mapTex.needsUpdate = true;
   }
 
+  /** 뭍 가면 — 흑백 그림(뭍이 흰빛)의 밝기를 투명도로 바꾼다(그대로 쓰면 불투명해서 바다가 잘리지 않는다) */
+  private mask: HTMLCanvasElement | null = null;
+  private landMask(W: number, H: number) {
+    if (this.mask) return this.mask;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const x = cv.getContext('2d')!;
+    x.drawImage(this.landImg!, 0, 0, W, H);
+    const id = x.getImageData(0, 0, W, H);
+    for (let i = 0; i < id.data.length; i += 4) id.data[i + 3] = id.data[i];
+    x.putImageData(id, 0, 0);
+    this.mask = cv;
+    return cv;
+  }
+
   /* ───────── 도시 ───────── */
 
   async sync(s: GameState, selected: CityId | null, marks: Set<CityId> | undefined, viewer: number) {
@@ -321,8 +387,9 @@ export class WorldScene {
         v.key = key;
         this.cities.set(cd.id, v);
         this.scene.add(v.g);
+        this.renderer.shadowMap.needsUpdate = true;
       }
-      (v.ring.material as THREE.MeshBasicMaterial).opacity = selected === cd.id ? 0.95 : 0;
+      v.ring.visible = selected === cd.id;
       v.mark.visible = !!marks?.has(cd.id);
     }
     this.syncMarches(s);
@@ -336,40 +403,10 @@ export class WorldScene {
     g.userData.city = id;
     const k = [0.9, 1.15, 1.45][size];
     const M = (c: string, rough = 0.8) => new THREE.MeshStandardMaterial({ color: c, roughness: rough, flatShading: true });
-    const wall = M('#d9cba8'), roofR = M('#8f2a1e'), roofG = M('#3f4a4c'), gold = M('#c9a13e', 0.45), door = M('#2a1a0e');
-    const body = new THREE.Group();
-    body.scale.setScalar(k);
-    g.add(body);
-    /* 기단·성벽 네모 */
-    const base = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.5, 1.4), wall);
-    base.position.y = 0.25;
-    body.add(base);
-    const inner = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.52, 1.1), M('#a89a78'));
-    inner.position.y = 0.27;
-    body.add(inner);
-    for (const [x, z] of [[-0.8, -0.7], [0.8, -0.7], [-0.8, 0.7], [0.8, 0.7]]) {
-      const t = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.7, 0.3), wall);
-      t.position.set(x, 0.35, z);
-      body.add(t);
-      if (size >= 1) { const r = roofMesh(0.42, 0.42, 0.18, roofG); r.position.set(x, 0.78, z); body.add(r); }
-    }
-    const gate = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.32, 0.06), door);
-    gate.position.set(0, 0.16, 0.71);
-    body.add(gate);
-    const hall = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.3, 0.5), M('#e8d9b2'));
-    hall.position.y = 0.67;
-    body.add(hall);
-    const r1 = roofMesh(1.0, 0.75, 0.3, size === 2 ? gold : roofR);
-    r1.position.y = 0.97;
-    body.add(r1);
-    if (size >= 1) {
-      const hall2 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.22, 0.3), M('#efe0bb'));
-      hall2.position.y = 1.2;
-      body.add(hall2);
-      const r2 = roofMesh(0.62, 0.48, 0.26, size === 2 ? gold : roofR);
-      r2.position.y = 1.43;
-      body.add(r2);
-    }
+    const castle = new THREE.Mesh(this.castles[size] ??= castleGeometry(size), this.castleMat);
+    castle.scale.setScalar(k);
+    castle.castShadow = castle.receiveShadow = this.shadows;
+    g.add(castle);
     /* 군기 */
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.2, 5), M('#3a2414'));
     pole.position.set(0.95 * k, 1.1 * k + 0.3, 0);
@@ -412,9 +449,10 @@ export class WorldScene {
     label.position.set(0, -0.2, 1.9 * k);
     label.renderOrder = 5;
     g.add(label);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.6 * k, 0.09, 6, 40), new THREE.MeshBasicMaterial({ color: '#ffe28a', transparent: true, opacity: 0 }));
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.6 * k, 0.09, 6, 40), new THREE.MeshBasicMaterial({ color: '#ffe28a', transparent: true, opacity: 0.95 }));
     ring.rotation.x = Math.PI / 2;
     ring.position.y = 0.12;
+    ring.visible = false;
     g.add(ring);
     const mark = new THREE.Mesh(new THREE.TorusGeometry(1.9 * k, 0.07, 6, 40), new THREE.MeshBasicMaterial({ color: '#e0452f', transparent: true, opacity: 0.85 }));
     mark.rotation.x = Math.PI / 2;
@@ -505,10 +543,10 @@ export class WorldScene {
     if (this.fallers) { this.scene.remove(this.fallers); disposeDeep(this.fallers); this.fallers = null; }
     this.hemi.color.set(se === 'winter' ? '#eaf0f4' : se === 'autumn' ? '#f6e2c2' : '#f6eed8');
     const l = this.sky.setLook('맑음', se);
+    this.sea.uniforms.uSky.value.set(se === 'winter' ? '#c3d5e2' : '#b9d3e0');
     (this.scene.fog as THREE.Fog).color.set(l.horizon);
     (this.scene.background as THREE.Color).set(l.horizon);
-    /* 지도 바다 빛깔(실제 화면에서 재어 맞춤)로 — 지도 밖이 바다로 이어져 보이게 */
-    ((this.beyond.material as THREE.MeshStandardMaterial).color).set(se === 'winter' ? '#8a9494' : '#6a7872');
+    (this.beyond.material as THREE.MeshBasicMaterial).color.set(l.horizon);
     if (se === 'summer') return;
     const n = 900;
     const pos = new Float32Array(n * 3);
@@ -590,6 +628,7 @@ export class WorldScene {
     if (this.loaded) this.watch.tick(performance.now());
     this.timer.update();
     const t = this.timer.getElapsed();
+    this.surface.time.value = t;
     if (this.focusAnim) {
       const k = Math.min(1, (t - this.focusAnim.t0) / 0.7);
       const e = k * k * (3 - 2 * k);
@@ -637,30 +676,70 @@ export class WorldScene {
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.controls.dispose();
+    this.sky.dispose();
+    this.surface.dispose();
+    this.sea.mat.dispose();
+    for (const g of this.castles) g?.dispose();
+    this.castleMat.dispose();
     disposeDeep(this.scene);
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
 }
 
-function roofMesh(w: number, d: number, h: number, mat: THREE.Material) {
-  const geo = new THREE.CylinderGeometry(0.02, 1, 1, 4, 1);
-  geo.rotateY(Math.PI / 4);
-  const m = new THREE.Mesh(geo, mat);
-  m.scale.set(w * 0.75, h, d * 0.75);
-  return m;
-}
-
-function disposeDeep(o: THREE.Object3D) {
-  o.traverse((c) => {
-    const m = c as THREE.Mesh;
-    if (m.geometry) m.geometry.dispose();
-    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
-    const list = Array.isArray(mat) ? mat : mat ? [mat] : [];
-    for (const x of list) {
-      const mm = x as THREE.MeshStandardMaterial;
-      if (mm.map) mm.map.dispose();
-      x.dispose();
+/**
+ * 도시 성 모형(크기 0·1·2) — 성가퀴 두른 성벽·네 귀 망루·문루·본전·민가를 정점 색으로 칠해 한 덩어리로 합친다.
+ * 깃발만 세력마다 달라서 모형은 크기별로 하나씩만 만든다.
+ */
+function castleGeometry(size: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const add = (src: THREE.BufferGeometry, color: string, x: number, y: number, z: number, rot = 0) => {
+    const g = src.index ? src.toNonIndexed() : src;
+    if (g !== src) src.dispose();
+    for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+    g.rotateY(rot);
+    g.translate(x, y, z);
+    const c = new THREE.Color(color), n = g.attributes.position.count, a = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3);
+    g.setAttribute('color', new THREE.BufferAttribute(a, 3));
+    parts.push(g);
+  };
+  const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
+  const WALL = '#b09a74', TOP = '#c4b18b', ROOF = size === 2 ? '#a98a4c' : '#7a4a3a', GRAY = '#5e6462', PLASTER = '#cdbf9f', RED = '#6f2f25';
+  const hx = 0.86, hz = 0.76, wh = 0.42;
+  add(box(hx * 2, 0.06, hz * 2), '#8f8062', 0, 0.03, 0);
+  /* 비탈에 서도 뜨지 않게 밑동을 깊게 */
+  add(box(hx * 2 + 0.12, 0.9, hz * 2 + 0.12), '#7f7156', 0, -0.44, 0);
+  for (const s of [-1, 1]) {
+    add(box(hx * 2, wh, 0.14), WALL, 0, wh / 2, s * hz);
+    add(box(0.14, wh, hz * 2), WALL, s * hx, wh / 2, 0);
+    for (let i = 0; i < 9; i++) add(box(0.1, 0.08, 0.05), TOP, -hx + 0.1 + i * ((hx * 2 - 0.2) / 8), wh + 0.04, s * (hz + 0.045));
+    for (let i = 0; i < 8; i++) add(box(0.05, 0.08, 0.1), TOP, s * (hx + 0.045), wh + 0.04, -hz + 0.1 + i * ((hz * 2 - 0.2) / 7));
+    for (const e of [-1, 1]) {
+      add(box(0.3, 0.6, 0.3), WALL, s * hx, 0.3, e * hz);
+      add(box(0.34, 0.05, 0.34), TOP, s * hx, 0.62, e * hz);
+      if (size >= 1) { add(box(0.2, 0.15, 0.2), PLASTER, s * hx, 0.72, e * hz); add(eaveRoof(0.42, 0.42, 0.18), GRAY, s * hx, 0.79, e * hz); }
     }
-  });
+  }
+  /* 문루 */
+  add(box(0.5, 0.52, 0.24), WALL, 0, 0.26, hz);
+  add(box(0.2, 0.3, 0.26), '#2a1a0e', 0, 0.15, hz + 0.005);
+  add(box(0.36, 0.16, 0.18), PLASTER, 0, 0.6, hz);
+  add(eaveRoof(0.6, 0.38, 0.2), RED, 0, 0.67, hz);
+  /* 본전 */
+  add(box(0.86, 0.12, 0.64), TOP, 0, 0.12, -0.12);
+  add(box(0.66, 0.26, 0.42), PLASTER, 0, 0.31, -0.12);
+  for (let i = 0; i < 5; i++) add(box(0.035, 0.26, 0.035), RED, -0.34 + i * 0.17, 0.31, 0.12);
+  add(eaveRoof(1.0, 0.74, 0.26), ROOF, 0, 0.44, -0.12);
+  if (size >= 1) { add(box(0.42, 0.22, 0.28), PLASTER, 0, 0.72, -0.12); add(eaveRoof(0.68, 0.5, 0.24), ROOF, 0, 0.82, -0.12); }
+  if (size === 2) { add(box(0.24, 0.18, 0.18), PLASTER, 0, 1.08, -0.12); add(eaveRoof(0.44, 0.36, 0.24), ROOF, 0, 1.16, -0.12); }
+  /* 민가 — 큰 도시일수록 성 밖까지 */
+  const homes: [number, number][] = [[-0.6, 0.42], [0.6, 0.42], [-0.62, -0.1], [0.62, -0.1], [-0.58, -0.52], [0.58, -0.52]];
+  if (size >= 1) homes.push([-1.2, 0.5], [-1.25, -0.2], [1.22, 0.62], [-0.5, 1.12], [0.62, 1.1]);
+  if (size === 2) homes.push([1.28, -0.45], [-1.05, 0.98], [1.1, 1.05], [-0.3, -1.08], [0.5, -1.1]);
+  homes.forEach(([x, z], i) => { const r = i % 2 ? Math.PI / 2 : 0; add(box(0.16, 0.34, 0.12), PLASTER, x, -0.05, z, r); add(eaveRoof(0.26, 0.2, 0.09), i % 3 ? GRAY : '#7a4a34', x, 0.11, z, r); });
+  const out = mergeGeometries(parts)!;
+  parts.forEach((g) => g.dispose());
+  out.userData.shared = true;
+  return out;
 }
