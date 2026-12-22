@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { grassTexture, leafTexture, needleTexture, twigTexture } from './flora';
 import { mulberry } from './sceneUtil';
 
 /**
@@ -74,7 +75,8 @@ export class Surface {
   private noise = { value: dataTex(noiseBytes()) };
   private ripple: { value: THREE.DataTexture };
 
-  constructor() {
+  /** lite: 작은 화면·낮은 화질 — 무늬를 덜 겹치고 잔 굴곡을 뺀다(작아서 티가 나지 않는다) */
+  constructor(private lite = false) {
     /* 물결 기울기 — 잡음 G·R 을 미분해 x·z 기울기로 */
     const n = noiseBytes(), N = PERIOD, d = new Uint8Array(N * N * 4);
     const h = (x: number, y: number) => { const i = (((y + N) % N) * N + ((x + N) % N)) * 4; return n[i + 1] * 0.7 + n[i] * 0.3; };
@@ -91,27 +93,37 @@ export class Surface {
    * 땅 재질. scale: 무늬 크기(천하 지도는 크게), bank: 물가 진흙(전장만), mist: 정점 속성 aMist 만큼 지평선 빛깔로 사라짐(천하 지도)
    */
   ground(mat: THREE.MeshStandardMaterial, o: { scale?: number; detail?: number; bank?: THREE.Color; rock?: boolean; mist?: boolean } = {}) {
-    const { time, noise, cloud } = this;
+    const { time, noise, cloud, ripple, lite } = this;
     const uBank = { value: o.bank ?? new THREE.Color() };
     const sc = (o.scale ?? 1).toFixed(4), dt = (o.detail ?? 1).toFixed(3);
     mat.onBeforeCompile = (sh) => {
-      Object.assign(sh.uniforms, { uTime: time, uNoise: noise, uCloud: cloud, uBank });
+      Object.assign(sh.uniforms, { uTime: time, uNoise: noise, uCloud: cloud, uBank, uRipple: ripple });
       sh.vertexShader = `varying vec3 vGp; varying vec3 vGn; ${o.mist ? 'attribute float aMist; varying float vMist;' : ''}\n${sh.vertexShader}`
         .replace('#include <begin_vertex>', `#include <begin_vertex>\nvGp = (modelMatrix * vec4(position, 1.0)).xyz; vGn = normal; ${o.mist ? 'vMist = aMist;' : ''}`);
-      sh.fragmentShader = `uniform float uTime, uCloud; uniform sampler2D uNoise; uniform vec3 uBank; varying vec3 vGp; varying vec3 vGn; ${o.mist ? 'varying float vMist;' : ''}\n${sh.fragmentShader}`
+      sh.fragmentShader = `uniform float uTime, uCloud; uniform sampler2D uNoise, uRipple; uniform vec3 uBank; varying vec3 vGp; varying vec3 vGn; ${o.mist ? 'varying float vMist;' : ''}\n${sh.fragmentShader}`
         .replace('#include <map_fragment>', `#include <map_fragment>
           vec2 gp = vGp.xz * ${sc};
           vec3 gA = texture2D(uNoise, gp * 0.023).rgb, gB = texture2D(uNoise, gp * 0.31).rgb;
           float gFar = clamp(length(vViewPosition) * ${sc} / 45.0, 0.0, 1.0);
           diffuseColor.rgb *= 1.0 + ${dt} * ((gA.r - 0.5) * 0.42 + (gB.g - 0.5) * 0.5 * (1.0 - gFar * 0.8));
           diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.2, 1.03, 0.72), smoothstep(0.45, 0.8, gA.b) * 0.6 * ${dt});
+          ${o.mist ? '' : `
+          /* 들판답게 가라앉은 빛깔, 풀밭 사이로 드러난 맨흙 */
+          float gL = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
+          diffuseColor.rgb = mix(vec3(gL), diffuseColor.rgb, 0.8);
+          diffuseColor.rgb *= 1.0 + ((texture2D(uNoise, gp * 1.7).r - 0.5) * 0.5${lite ? '' : ' + (texture2D(uNoise, gp * 4.3).g - 0.5) * 0.45'}) * (1.0 - gFar);
+          diffuseColor.rgb = mix(diffuseColor.rgb, gL * vec3(1.45, 1.05, 0.68), smoothstep(0.56, 0.74, gA.b * 0.55 + gB.g * 0.45) * 0.6);`}
           ${o.rock ? 'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.26, 0.22, 0.16) * (0.7 + gB.g * 0.7), smoothstep(0.86, 0.62, vGn.y + (gB.r - 0.5) * 0.12) * 0.75);' : ''}
           ${o.bank ? 'diffuseColor.rgb = mix(diffuseColor.rgb, uBank * (0.75 + gB.g * 0.5), smoothstep(-0.015, -0.13, vGp.y + (gB.g - 0.5) * 0.09));' : ''}
           float gC = smoothstep(0.48, 0.7, texture2D(uNoise, gp * 0.0075 + uTime * vec2(0.0016, 0.0009)).r);
           diffuseColor.rgb *= 1.0 - uCloud * gC;`);
+      /* 잔 굴곡 — 가까울수록 또렷하게 */
+      if (!o.mist && !lite) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', `
+          vec2 gN = (texture2D(uRipple, gp * 0.42).xy + texture2D(uRipple, gp * 1.3).xy - 1.0) * (1.0 - gFar) * 0.75;
+          normal = normalize(normal - (viewMatrix * vec4(gN.x, 0.0, gN.y, 0.0)).xyz);`);
       if (o.mist) sh.fragmentShader = sh.fragmentShader.replace('#include <fog_fragment>', '#include <fog_fragment>\ngl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, vMist);');
     };
-    mat.customProgramCacheKey = () => `ground:${sc}:${dt}:${!!o.bank}:${!!o.rock}:${!!o.mist}`;
+    mat.customProgramCacheKey = () => `ground:${lite}:${sc}:${dt}:${!!o.bank}:${!!o.rock}:${!!o.mist}`;
     return mat;
   }
 
@@ -148,8 +160,8 @@ export class Surface {
     return { mat, uniforms: u };
   }
 
-  /** 풀·나뭇잎 — 뿌리는 두고 위쪽일수록 크게 흔들린다. power: 흔들림 폭, blade: 얇은 풀잎(앞뒤 어느 쪽이든 하늘빛을 받게) */
-  sway(mat: THREE.MeshStandardMaterial, power: number, blade = false) {
+  /** 풀·나뭇잎 — 뿌리는 두고 위쪽일수록 크게 흔들린다. power: 흔들림 폭, lift: 볕 받는 방향을 하늘 쪽으로 기울임(풀은 1에 가깝게). 판의 앞뒤를 가리지 않는다 */
+  sway(mat: THREE.MeshStandardMaterial, power: number, lift = 0) {
     const { time, wind } = this;
     const p = power.toFixed(3);
     mat.onBeforeCompile = (sh) => {
@@ -160,11 +172,62 @@ export class Surface {
           float sW = (sin(uTime * 1.5 + sP) + 0.45 * sin(uTime * 3.7 + sP * 3.1)) * uWind * ${p} * max(0.0, position.y);
           transformed.x += sW; transformed.z += sW * 0.4;
         #endif`);
-      if (blade) sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+        normal = normalize(mix(normalize(vNormal), (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz, ${lift.toFixed(2)}));`);
     };
-    mat.customProgramCacheKey = () => `sway:${p}:${blade}`;
+    mat.customProgramCacheKey = () => `sway:${p}:${lift}`;
     return mat;
   }
 
-  dispose() { this.noise.value.dispose(); this.ripple.value.dispose(); }
+  private cuts = new Map<string, THREE.Texture>();
+
+  /** 잎무늬 — 장면 안에서 나눠 쓴다 */
+  cut(kind: 'leaf' | 'twig' | 'needle' | 'grass') {
+    let map = this.cuts.get(kind);
+    if (!map) {
+      map = kind === 'leaf' ? leafTexture() : kind === 'twig' ? twigTexture() : kind === 'needle' ? needleTexture() : grassTexture();
+      (map as THREE.Texture & { shared?: boolean }).shared = true;
+      this.cuts.set(kind, map);
+    }
+    return map;
+  }
+
+  /** 잎 재질 — 잎무늬로 오려 낸 판 */
+  foliage(kind: 'leaf' | 'twig' | 'needle' | 'grass', color: string, power: number) {
+    const map = this.cut(kind);
+    const mat = new THREE.MeshStandardMaterial({ map, color, vertexColors: true, alphaTest: kind === 'grass' ? 0.35 : kind === 'twig' ? 0.28 : 0.42, side: THREE.DoubleSide, roughness: 0.9 });
+    return this.sway(mat, power, kind === 'grass' ? 0.9 : 0.15);
+  }
+
+  /**
+   * 바위·흙벽·기와의 때와 결 — 세계 좌표 세 방향 무늬로 얼룩과 잔 굴곡을 입힌다. foot: 땅에 가까울수록 젖고 때 탄 빛
+   */
+  weathered<T extends THREE.MeshStandardMaterial>(mat: T, o: { scale: number; stain: number; bump: number; foot?: boolean }): T {
+    const { noise, ripple, lite } = this;
+    mat.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, { uNoise: noise, uRipple: ripple });
+      sh.vertexShader = `varying vec3 vGp; varying vec3 vGn;\n${sh.vertexShader}`
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGp = (modelMatrix * vec4(position, 1.0)).xyz; vGn = mat3(modelMatrix) * normal;');
+      sh.fragmentShader = `uniform sampler2D uNoise, uRipple; varying vec3 vGp; varying vec3 vGn;\n${sh.fragmentShader}`
+        .replace('#include <map_fragment>', `#include <map_fragment>
+          vec3 wW = pow(abs(normalize(vGn)), vec3(4.0)); wW /= wW.x + wW.y + wW.z;
+          vec3 wQ = vGp * ${o.scale.toFixed(3)};
+          ${lite ? `
+          /* 가장 바로 보이는 한 면으로만 */
+          vec2 wU = wW.x > 0.5 ? wQ.zy : wW.y > 0.5 ? wQ.xz : wQ.xy;
+          vec3 wS = texture2D(uNoise, wU).rgb, wT = texture2D(uNoise, wU * 3.7).rgb;` : `
+          vec3 wS = texture2D(uNoise, wQ.zy).rgb * wW.x + texture2D(uNoise, wQ.xz).rgb * wW.y + texture2D(uNoise, wQ.xy).rgb * wW.z;
+          vec3 wT = texture2D(uNoise, wQ.zy * 3.7).rgb * wW.x + texture2D(uNoise, wQ.xz * 3.7).rgb * wW.y + texture2D(uNoise, wQ.xy * 3.7).rgb * wW.z;`}
+          diffuseColor.rgb *= 1.0 + ${o.stain.toFixed(3)} * ((wS.r - 0.5) * 1.1 + (wT.g - 0.5) * 1.2);
+          ${o.foot ? 'diffuseColor.rgb *= mix(vec3(0.6, 0.55, 0.48), vec3(1.0), smoothstep(0.05, 0.42, vGp.y + (wS.b - 0.5) * 0.35));' : ''}`)
+        .replace('#include <normal_fragment_maps>', lite ? '#include <normal_fragment_maps>' : `#include <normal_fragment_maps>
+          vec2 wA = texture2D(uRipple, wQ.zy * 2.3).xy - 0.5, wB = texture2D(uRipple, wQ.xz * 2.3).xy - 0.5, wC = texture2D(uRipple, wQ.xy * 2.3).xy - 0.5;
+          vec3 wN = vec3(0.0, wA.y, wA.x) * wW.x + vec3(wB.x, 0.0, wB.y) * wW.y + vec3(wC.x, wC.y, 0.0) * wW.z;
+          normal = normalize(normal - (viewMatrix * vec4(wN * ${(o.bump * 2).toFixed(3)}, 0.0)).xyz);`);
+    };
+    mat.customProgramCacheKey = () => `weathered:${lite}:${o.scale}:${o.stain}:${o.bump}:${!!o.foot}`;
+    return mat;
+  }
+
+  dispose() { for (const t of this.cuts.values()) t.dispose(); this.noise.value.dispose(); this.ripple.value.dispose(); }
 }

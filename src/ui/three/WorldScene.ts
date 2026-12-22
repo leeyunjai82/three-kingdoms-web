@@ -73,7 +73,7 @@ export class WorldScene {
   private seaMesh: THREE.Mesh | null = null;
   /** 성 모형(크기 셋) — 모든 도시가 나눠 쓴다 */
   private castles: THREE.BufferGeometry[] = [];
-  private castleMat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.8 });
+  private castleMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92 });
   private shadows: boolean;
   private low: boolean;
   private loaded = false;
@@ -705,11 +705,11 @@ function castleGeometry(size: number): THREE.BufferGeometry {
     parts.push(g);
   };
   const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
-  const WALL = '#cbbd98', TOP = '#e2d6b4', ROOF = size === 2 ? '#c9a13e' : '#8f2f22', GRAY = '#4b5a5c', PLASTER = '#e8d9b2', RED = '#8f2a1e';
+  const WALL = '#b09a74', TOP = '#c4b18b', ROOF = size === 2 ? '#a98a4c' : '#7a4a3a', GRAY = '#5e6462', PLASTER = '#cdbf9f', RED = '#6f2f25';
   const hx = 0.86, hz = 0.76, wh = 0.42;
-  add(box(hx * 2, 0.06, hz * 2), '#9c8d6a', 0, 0.03, 0);
+  add(box(hx * 2, 0.06, hz * 2), '#8f8062', 0, 0.03, 0);
   /* 비탈에 서도 뜨지 않게 밑동을 깊게 */
-  add(box(hx * 2 + 0.12, 0.9, hz * 2 + 0.12), '#8d7f60', 0, -0.44, 0);
+  add(box(hx * 2 + 0.12, 0.9, hz * 2 + 0.12), '#7f7156', 0, -0.44, 0);
   for (const s of [-1, 1]) {
     add(box(hx * 2, wh, 0.14), WALL, 0, wh / 2, s * hz);
     add(box(0.14, wh, hz * 2), WALL, s * hx, wh / 2, 0);

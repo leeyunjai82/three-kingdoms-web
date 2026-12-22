@@ -7,7 +7,7 @@ import { HEX_R, HEX_W, hexCenter, paintGround } from '../art/battlefield';
 import { seasonOf } from '../labels';
 import { FrameWatch, keepQuality, type SceneOpt } from './gpu';
 import { buildEnv, groundColor, type Env, type RiverMouth } from './battleEnv';
-import { buildMats, buildUnit, disposeShared, gatehouse, house, massif, palace, passGate, rubble, tower, wallSeg, type Peak } from './battleModels';
+import { boxUV, buildMats, buildUnit, disposeShared, gatehouse, house, massif, palace, passGate, rockGeometry, rubble, tower, wallSeg, type Peak } from './battleModels';
 import { GRASS, LEAVES, PINE, broadCrown, flowerGeometry, grassGeometry, pineCrown, trunkGeometry } from './flora';
 import { Puffs, Weather } from './particles';
 import { cullDry, disposeDeep, mergeStatic, mulberry, smooth } from './sceneUtil';
@@ -118,8 +118,8 @@ export class BattleScene {
   private terrain: THREE.Group = new THREE.Group();
   private ground: THREE.Mesh | null = null;
   private tiles: TileType[] = [];
-  private surface = new Surface();
-  private water = this.surface.water();
+  private surface: Surface;
+  private water: ReturnType<Surface['water']>;
   private weather: Weather;
   private puffs: Puffs;
   /** 불타는 칸 가운데(연기·불티가 오르는 자리) */
@@ -160,13 +160,15 @@ export class BattleScene {
     /* 느리면 한 번 화질을 낮춰 보고, 그래도 느리면 바깥에 알린다 */
     this.watch = new FrameWatch(() => { if (keepQuality()) return; if (!this.low) { this.degrade(); this.watch.reset(); } else opt.onSlow?.(); });
     this.renderer = new THREE.WebGLRenderer({ antialias: !this.low, alpha: false, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(this.low ? 1 : Math.min(2, window.devicePixelRatio || 1));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.12;
     /* 그림자는 GPU 기기면 휴대폰에서도 켠다(작은 화면은 그림자 지도를 줄여서) */
     const small = Math.min(window.innerWidth, window.innerHeight) < 700;
     this.lite = this.low || Math.min(window.innerWidth, window.innerHeight) < 500;
+    this.renderer.setPixelRatio(this.low ? 1 : Math.min(this.lite ? 1.6 : 2, window.devicePixelRatio || 1));
+    this.surface = new Surface(this.lite);
+    this.water = this.surface.water();
     const shadows = !this.low;
     this.renderer.shadowMap.enabled = shadows;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -419,7 +421,7 @@ export class BattleScene {
     sh.left = -fw * 0.7; sh.right = fw * 0.7; sh.top = fh * 0.9; sh.bottom = -fh * 0.9; sh.near = 1; sh.far = 90;
     sh.updateProjectionMatrix();
     this.sun.target.position.set(fw / 2, 0, fh / 2);
-    this.sun.position.set(fw / 2 - 16, 30, fh / 2 + 14);
+    this.sun.position.set(fw / 2 - 24, 27, fh / 2 + 13);
     if (first) {
       /* 처음에는 전장 가운데와 사람이 지휘하는 부대 사이를 본다 */
       const side = bs.human[0] ? 0 : 1;
@@ -480,16 +482,16 @@ export class BattleScene {
     this.weather.set(weather, season);
     const winter = season === 'winter';
     const u = this.water.uniforms;
-    u.uShallow.value.set(winter ? '#8fb0b4' : weather === '비' ? '#6f8a80' : '#6fa39a');
-    u.uDeep.value.set(winter ? '#38627a' : weather === '비' ? '#3b5a62' : '#245f78');
-    u.uSky.value.set(weather === '맑음' || weather === '강풍' ? (winter ? '#c3d5e2' : '#a9cbe2') : '#a9b3b6');
+    u.uShallow.value.set(winter ? '#94a6a4' : weather === '비' ? '#7d8571' : '#8b9b80');
+    u.uDeep.value.set(winter ? '#3e5560' : weather === '비' ? '#444f49' : '#3a5a58');
+    u.uSky.value.set(weather === '맑음' || weather === '강풍' ? (winter ? '#c3d0d8' : '#afc3cd') : '#a9b3b6');
     u.uChop.value = weather === '강풍' ? 0.75 : weather === '비' ? 0.7 : 0.5;
     this.surface.wind.value = weather === '강풍' ? 2.6 : weather === '비' ? 1.6 : 1;
     this.surface.cloud.value = weather === '맑음' ? 0.26 : weather === '강풍' ? 0.32 : 0;
     this.hemi.color.set(weather === '비' ? '#c9d2d8' : winter ? '#eef3f6' : '#e4f1ff');
-    this.sun.intensity = weather === '맑음' ? 2.6 : weather === '강풍' ? 2.3 : 1.2;
+    this.sun.intensity = weather === '맑음' ? 3.1 : weather === '강풍' ? 2.3 : 1.2;
     this.sun.color.set(season === 'autumn' && weather === '맑음' ? '#ffe2b8' : '#fff0d4');
-    this.hemi.intensity = weather === '맑음' ? 1.3 : 1.6;
+    this.hemi.intensity = weather === '맑음' ? 1.05 : 1.6;
   }
 
   private buildProps(bs: BattleState, month: number) {
@@ -499,11 +501,10 @@ export class BattleScene {
     /* 성·집·다리는 한데 모아 재질마다 합친다 */
     const fixed = new THREE.Group();
     const add = (m: THREE.Object3D) => { fixed.add(m); };
-    const M = (color: string, rough = 0.85) => new THREE.MeshStandardMaterial({ color, roughness: rough, flatShading: true });
-    const mats = { wood: M('#7a4a26'), earth: M('#8f7c52'), plank: M('#8a6239') };
     /* 성·집은 벽돌·기와·회벽 무늬 재질 */
     const season = seasonOf(month);
-    const bm = buildMats(season);
+    const bm = buildMats(season, this.low ? null : this.surface, this.lite);
+    const mats = { wood: bm.wood, earth: bm.earth, plank: bm.plank };
 
     /* 숲 — 나무 인스턴스 */
     const trees: THREE.Matrix4[] = [], trees2: THREE.Matrix4[] = [], pines: THREE.Matrix4[] = [], stones: THREE.Matrix4[] = [];
@@ -527,21 +528,21 @@ export class BattleScene {
         /* 큰 봉우리 하나와 곁가지 둘 — 겹쳐서 능선처럼 */
         const n = t.t === 'pass' ? 2 : 3;
         for (let k = 0; k < n; k++) {
-          const a = rnd() * Math.PI * 2, d = t.t === 'pass' ? 0.85 : k === 0 ? rnd() * 0.2 : 0.35 + rnd() * 0.3;
+          const a = rnd() * Math.PI * 2, d = t.t === 'pass' ? 0.95 : k === 0 ? rnd() * 0.34 : 0.45 + rnd() * 0.4;
           const x = c.x + Math.cos(a) * d, z = c.z + Math.sin(a) * d;
           const big = k === 0 ? 1 : 0.62 + rnd() * 0.2;
-          const hgt = (t.t === 'peak' ? 1.75 : 1.05) * (0.85 + rnd() * 0.3) * big;
-          const w = (0.62 + rnd() * 0.25) * (k === 0 ? 1 : 0.8);
+          const hgt = (t.t === 'peak' ? 1.75 : 1.05) * (0.68 + rnd() * 0.62) * big;
+          const w = (0.72 + rnd() * 0.36) * (k === 0 ? 1 : 0.85);
           peaks.push({ x, y: this.heightAt(x, z) - 0.12, z, w, h: hgt, snow: t.t === 'peak' || winter });
         }
         /* 산자락 솔숲 */
         for (let k = 0; k < 3; k++) {
-          const a = rnd() * Math.PI * 2, x = c.x + Math.cos(a) * 0.92, z = c.z + Math.sin(a) * 0.85, s = 0.6 + rnd() * 0.35;
+          const a = rnd() * Math.PI * 2, x = c.x + Math.cos(a) * 0.92, z = c.z + Math.sin(a) * 0.85, s = 0.75 + rnd() * 0.4;
           if (t.t !== 'pass' && this.heightAt(x, z) > 0) pines.push(set(x, z, s));
         }
       } else if (t.t === 'plain' || t.t === 'hill' || t.t === 'marsh') {
         const reed = t.t === 'marsh';
-        for (let k = 0; k < (this.lite ? 20 : 42); k++) {
+        for (let k = 0; k < (this.lite ? 34 : 88) * (winter ? 0.3 : 1); k++) {
           const x = c.x + (rnd() - 0.5) * 1.75, z = c.z + (rnd() - 0.5) * 1.6;
           if (this.heightAt(x, z) < WATER + 0.12 - (reed ? 0.1 : 0)) continue;
           const s = 0.75 + rnd() * 0.85;
@@ -577,18 +578,17 @@ export class BattleScene {
       g.add(im);
       return im;
     };
-    const leaf = (color: string, power: number) => sf.sway(new THREE.MeshStandardMaterial({ color, vertexColors: true, flatShading: true, roughness: 0.9 }), power);
-    inst(broadCrown(this.lite ? 'mid' : 'near'), leaf(LEAVES[season][0], 0.022), trees);
-    inst(broadCrown(this.lite ? 'mid' : 'near'), leaf(LEAVES[season][1], 0.022), trees2);
-    inst(pineCrown(), leaf(PINE[season], 0.014), pines);
-    inst(trunkGeometry(), M('#4a3220'), [...trees, ...trees2, ...pines]);
-    inst(new THREE.DodecahedronGeometry(0.085, 0), M(winter ? '#a9a79f' : '#8b8371'), stones);
-    const mm = massif(peaks, season);
-    if (mm) g.add(mm);
+    const lod = this.lite ? 'mid' : 'near';
+    inst(broadCrown(lod), sf.foliage(winter ? 'twig' : 'leaf', LEAVES[season][0], 0.022), trees);
+    inst(broadCrown(lod), sf.foliage(winter ? 'twig' : 'leaf', LEAVES[season][1], 0.022), trees2);
+    inst(pineCrown(lod), sf.foliage('needle', PINE[season], 0.014), pines);
+    inst(trunkGeometry(), new THREE.MeshStandardMaterial({ color: '#54463a', roughness: 1 }), [...trees, ...trees2, ...pines]);
+    inst(rockGeometry(), new THREE.MeshStandardMaterial({ color: winter ? '#a9a79f' : '#8d8778', roughness: 1 }), stones);
+    const mm = massif(peaks, season, this.lite);
+    if (mm) { if (!this.low) sf.weathered(mm.material as THREE.MeshStandardMaterial, { scale: 0.55, stain: 0.5, bump: 0.9 }); g.add(mm); }
     /* 풀포기 — 포기마다 조금씩 다르게. 봄에는 들꽃을 섞는다 */
-    const blade = (o: THREE.MeshStandardMaterialParameters) => sf.sway(new THREE.MeshStandardMaterial({ roughness: 1, side: THREE.DoubleSide, ...o }), 0.12, true);
-    if (season === 'spring') for (const [k, c] of ['#fff6e0', '#f2d15a', '#e79ab0'].entries()) inst(flowerGeometry(), blade({ color: c }), tufts.filter((_, i) => i % 21 === k * 5), false, 0);
-    const grass = inst(grassGeometry(), blade({ color: GRASS[season], vertexColors: true }), tufts, false, 0.45);
+    if (season === 'spring') for (const [k, c] of ['#fff6e0', '#e6cc6a', '#d9a0b0'].entries()) inst(flowerGeometry(), sf.sway(new THREE.MeshStandardMaterial({ color: c, roughness: 1 }), 0.12, 0.8), tufts.filter((_, i) => i % 27 === k * 5), false, 0);
+    const grass = inst(grassGeometry(this.lite ? 3 : 4), sf.foliage('grass', GRASS[season], 0.12), tufts, false, 0.45);
     if (grass) { grass.userData.extra = true; grass.visible = !this.low; }
 
     houses.forEach(([p, rot, sc], k) => {
@@ -629,7 +629,7 @@ export class BattleScene {
       if (t.t === 'bridge') {
         const link = nb(q, r).find(([x, y]) => !WATERY.has(tt(x, y)) || tt(x, y) === 'bridge');
         const ang = link ? Math.atan2(this.world(link[0], link[1]).z - c.z, this.world(link[0], link[1]).x - c.x) : 0;
-        const m = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 0.55), mats.plank);
+        const m = new THREE.Mesh(boxUV(2.1, 0.08, 0.55, 0.55), mats.plank);
         m.position.set(c.x, -0.08, c.z);
         m.rotation.y = -ang;
         add(m);
@@ -667,7 +667,7 @@ export class BattleScene {
       if (u.gone) continue;
       alive.add(u.uid);
       const col = colorOf(u);
-      const men = u.kind === '공성' ? 0 : u.kind === '수군' ? (u.troops >= 5000 ? 2 : 1) : u.kind === '기병' ? Math.round(u.troops / 1000) : Math.round(u.troops / 500);
+      const men = u.kind === '공성' ? 0 : u.kind === '수군' ? (u.troops >= 5000 ? 2 : 1) : u.kind === '기병' ? Math.round(u.troops / 1000) : Math.round(u.troops / 350);
       const key = `${u.kind}:${col}:${men}:${labelOf(u)}:${u.commander}:${u.officer ? 1 : 0}`;
       let v = this.units.get(u.uid);
       const target = this.world(u.q, u.r);
@@ -728,8 +728,8 @@ export class BattleScene {
     const wood = M('#5a3a1e');
     const kind: UnitKind = u.kind;
 
-    /* 병사 무리(진형) — 세력 색 갑옷·등깃발, 장수가 이끌면 앞에 말 탄 장수 */
-    const model = buildUnit(kind, color, u.troops, !!u.officer, u.commander, u.uid * 7919 + 13);
+    /* 병사 무리(진형) — 세력 색 전포, 장수가 이끌면 앞에 말 탄 장수 */
+    const model = buildUnit(kind, color, u.troops, !!u.officer, u.commander, u.uid * 7919 + 13, this.lite);
     const body = model.body;
     g.add(body);
 

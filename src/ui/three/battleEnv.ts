@@ -13,7 +13,7 @@ import { noiseAt, type Surface } from './surface';
 interface SkyLook { top: string; mid: string; horizon: string; fog: number; sunGlow: number; ground: string }
 
 /** 들판 바탕색 — 전장 판 그림 가장자리도 이 빛깔로 번지게 해 이음새를 없앤다 */
-export const groundColor = (season: Season) => (season === 'winter' ? '#e2e5df' : season === 'autumn' ? '#a39a52' : season === 'spring' ? '#8c9b4a' : '#84964a');
+export const groundColor = (season: Season) => (season === 'winter' ? '#d3d4cc' : season === 'autumn' ? '#a4945c' : season === 'spring' ? '#8a9350' : '#7c8a48');
 
 function look(weather: string, season: Season): SkyLook {
   const ground = groundColor(season);
@@ -21,8 +21,8 @@ function look(weather: string, season: Season): SkyLook {
   if (weather === '비') return { top: '#5d6872', mid: '#7f8a93', horizon: '#a3abb0', fog: 0.022, sunGlow: 0, ground };
   if (weather === '흐림') return { top: '#7f8d99', mid: '#a6b0b7', horizon: '#c6cccd', fog: 0.016, sunGlow: 0.15, ground };
   if (season === 'winter') return { top: '#6f97bf', mid: '#a9c3d8', horizon: '#dfe6ea', fog: 0.013, sunGlow: 0.5, ground };
-  if (season === 'autumn') return { top: '#4f86c0', mid: '#9cbfd8', horizon: '#ecdcc0', fog: 0.012, sunGlow: 0.8, ground };
-  return { top: '#3f7fc4', mid: '#8fbadd', horizon: '#d8e7ee', fog: 0.011, sunGlow: 0.8, ground };
+  if (season === 'autumn') return { top: '#4f86c0', mid: '#9cbfd8', horizon: '#ecdcc0', fog: 0.0135, sunGlow: 0.8, ground };
+  return { top: '#4c7fb4', mid: '#93b4cc', horizon: '#d9e2e3', fog: 0.0125, sunGlow: 0.8, ground };
 }
 
 function skyTexture(l: SkyLook, weather: string) {
@@ -179,10 +179,8 @@ export function buildEnv(scene: THREE.Scene, sf: Surface, water: THREE.Material,
   const blocked = (x: number, z: number) => (x > x0 - 0.6 && x < x1 + 0.6 && z > z0 - 0.6 && z < z1 + 0.6) || banks.some((b) => Math.abs(b.x - x) < b.r + 1.2 && Math.abs(b.z - z) < b.r + 1.2);
 
   /* 숲 띠와 바깥 나무 — 군데군데 뭉쳐 숲을 이룬다 */
-  const leafA = sf.sway(new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 }), 0.02);
-  const leafB = sf.sway(new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 }), 0.02);
-  const pineM = sf.sway(new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 }), 0.012);
-  const bark = new THREE.MeshStandardMaterial({ color: '#4a3220', flatShading: true });
+  const leafA = sf.foliage('leaf', '#ffffff', 0.02), leafB = sf.foliage('leaf', '#ffffff', 0.02), pineM = sf.foliage('needle', '#ffffff', 0.012);
+  const bark = new THREE.MeshStandardMaterial({ color: '#4d3f31', roughness: 1 });
   const up = new THREE.Vector3(0, 1, 0);
   const at = (x: number, z: number, sx: number, sy: number) => new THREE.Matrix4().compose(new THREE.Vector3(x, -0.01, z), new THREE.Quaternion().setFromAxisAngle(up, rnd() * 6), new THREE.Vector3(sx, sy, sx));
   const spot = (d: number): [number, number] => (rnd() < 0.5
@@ -194,7 +192,7 @@ export function buildEnv(scene: THREE.Scene, sf: Surface, water: THREE.Material,
     x += (rnd() - 0.5) * 3; z += (rnd() - 0.5) * 3;
     const clump = noiseAt(x * 0.021, z * 0.021, 0);
     if (clump < 0.42 + rnd() * 0.16 || blocked(x, z)) continue;
-    const sc = 1.25 + rnd() * 0.95;
+    const sc = 1.5 + rnd() * 1.1;
     sets[rnd() < 0.3 + (clump - 0.5) ? 2 : rnd() < 0.6 ? 0 : 1].push(at(x, z, sc, sc * (0.85 + rnd() * 0.4)));
   }
   const tint = new THREE.Color();
@@ -208,11 +206,11 @@ export function buildEnv(scene: THREE.Scene, sf: Surface, water: THREE.Material,
   const far = broadCrown('far');
   inst(far, leafA, sets[0]);
   inst(far, leafB, sets[1]);
-  inst(pineCrown(true), pineM, sets[2]);
-  inst(trunkGeometry(), bark, [...sets[0], ...sets[1], ...sets[2]], false);
+  inst(pineCrown('far'), pineM, sets[2]);
+  inst(trunkGeometry(true), bark, [...sets[0], ...sets[1], ...sets[2]], false);
 
   /* 판 둘레 풀포기 — 판 안 풀과 이어지게 */
-  const tuftMat = sf.sway(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, side: THREE.DoubleSide }), 0.12, true);
+  const tuftMat = sf.foliage('grass', '#ffffff', 0.12);
   const tl: THREE.Matrix4[] = [];
   for (let i = 0; i < (low ? 1200 : 4200); i++) {
     const [x, z] = spot(Math.pow(rnd(), 1.4) * 12);
@@ -220,7 +218,7 @@ export function buildEnv(scene: THREE.Scene, sf: Surface, water: THREE.Material,
     const sc = 0.9 + rnd() * 1.0;
     tl.push(at(x, z, sc, sc));
   }
-  const grass = inst(grassGeometry(), tuftMat, tl);
+  const grass = inst(grassGeometry(3), tuftMat, tl);
   if (grass) { grass.userData.extra = true; grass.visible = textured; }
 
   /* 먼 산줄기 — 둘레를 도는 높낮이 띠. 능선은 잡음을 접어(ridged) 만든다 */
@@ -244,7 +242,7 @@ export function buildEnv(scene: THREE.Scene, sf: Surface, water: THREE.Material,
   const mountains = new THREE.Mesh(mGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }));
   group.add(mountains);
   const paintHills = (season: Season) => {
-    const [low1, low2, rock, top] = (season === 'winter' ? ['#b9c2bd', '#d6dcdb', '#8d949a', '#f4f6f8'] : season === 'autumn' ? ['#8f8446', '#8a6a36', '#7d7264', '#a89f92'] : ['#5f7a3e', '#48682f', '#6f6c5e', '#9b978c']).map((c) => new THREE.Color(c));
+    const [low1, low2, rock, top] = (season === 'winter' ? ['#b9c2bd', '#d6dcdb', '#8d949a', '#f4f6f8'] : season === 'autumn' ? ['#8a8052', '#7d6640', '#7d7264', '#a89f92'] : ['#64734a', '#4b5f3a', '#6f6c5e', '#9b978c']).map((c) => new THREE.Color(c));
     const col = mGeo.attributes.color as THREE.BufferAttribute, n = mGeo.attributes.normal as THREE.BufferAttribute, c = new THREE.Color();
     for (let i = 0; i < mH.length; i++) {
       const j = noiseAt(mPos[i * 3] * 0.03, mPos[i * 3 + 2] * 0.03, 1);
@@ -279,8 +277,12 @@ export function buildEnv(scene: THREE.Scene, sf: Surface, water: THREE.Material,
       scene.background = new THREE.Color(l.horizon);
       groundMat.color.set(l.ground);
       tuftMat.color.set(GRASS[season]);
+      /* 눈 덮인 들에는 마른 풀이 드문드문 */
+      if (grass) grass.count = Math.round(tl.length * (season === 'winter' ? 0.3 : 1));
       leafA.color.set(LEAVES[season][0]);
       leafB.color.set(LEAVES[season][1]);
+      /* 겨울에는 잎이 진 가지로 */
+      for (const m of [leafA, leafB]) { m.map = sf.cut(season === 'winter' ? 'twig' : 'leaf'); m.alphaTest = season === 'winter' ? 0.28 : 0.42; }
       pineM.color.set(PINE[season]);
       paintHills(season);
       const dull = weather === '비' || weather === '흐림' || weather === '안개';

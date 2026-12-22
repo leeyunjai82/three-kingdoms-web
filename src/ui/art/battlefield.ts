@@ -100,9 +100,11 @@ function draw(f: Field, month: number, groundOnly: boolean): HTMLCanvasElement |
   each((_q, _r, t, cx, cy, rnd) => {
     let c = BASE[t.t];
     if (groundOnly && WATERY.has(t.t)) c = winter ? '#8d8a7c' : '#75704a';
-    else if (winter && !WATERY.has(t.t)) c = mixHex(c, '#e8ece6', t.t === 'peak' || t.t === 'mountain' ? 0.5 : 0.3);
+    else if (winter && !WATERY.has(t.t)) c = mixHex(c, '#e8ece6', t.t === 'peak' || t.t === 'mountain' ? 0.5 : groundOnly ? 0.62 : 0.3);
     else if (autumn && (t.t === 'plain' || t.t === 'village' || t.t === 'road')) c = mixHex(c, '#b08a3e', 0.35);
     else if (autumn && t.t === 'forest') c = mixHex(c, '#8a4a22', 0.3);
+    /* 3D는 볕을 따로 받으므로 흙·풀빛을 가라앉힌다 */
+    if (groundOnly && !WATERY.has(t.t)) c = mixHex(c, '#857a55', 0.28);
     g.fillStyle = mixHex(c, rnd() < 0.5 ? '#000000' : '#ffffff', rnd() * 0.07);
     hexPath(g, cx, cy, HEX_R * 1.08);
     g.fill();
